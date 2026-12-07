@@ -1,0 +1,28 @@
+# Data and warehouse (large, regenerable)
+data/
+*.duckdb
+*.duckdb.wal
+logs/
+
+# Secrets
+.env
+.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+
+# dbt
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
