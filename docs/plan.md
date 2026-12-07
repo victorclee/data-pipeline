@@ -1,0 +1,123 @@
+# TLC + Weather Pipeline: Plan
+
+Ingest NYC TLC taxi trip records (monthly Parquet) and Open-Meteo historical weather (API), then model a citywide hourly "rides vs weather" mart.
+
+Decisions below came out of a grilling session on 2026-12-07. Change them by editing this file in the same PR as the code change.
+
+## Goal
+
+Portfolio / learning project. How the pipeline is built is the point: idempotent loads, a file ledger, schema drift handling, data quality flags, observability, tests. Runs on a laptop at $0. The repo is public.
+
+## Decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| 1 | Goal | Portfolio / learning |
+| 2 | Run location | Local now, cloud later. All file I/O goes through `fsspec` (`file://` now, `s3://` later) |
+| 3 | Stack | Python 3.12 + `uv` + DuckDB. Python owns ingestion, dbt-duckdb owns transforms |
+| 4 | TLC feeds | Yellow + green. Feeds are config, so FHVHV later is a one-PR demo |
+| 5 | History | 2019-01 onward (start month in config). Discover available months; TLC lags ~2 months |
+| 6 | Mart | Trip volume + economics (avg fare, tip %, duration, speed), citywide hourly + daily rollup. Zone lookup as a dbt seed (pickup borough dim), no zone-level weather claims. Tip % is card-only |
+| 7 | Weather | Open-Meteo historical archive (ERA5), Central Park (40.78, -73.97), hourly `temperature_2m`, `precipitation`, `rain`, `snowfall`, `wind_speed_10m`, `weather_code`. Fetched per month. Raw JSON saved before parsing |
+| 8 | Ledger | DuckDB table, one row per (feed, month). See "Ledger" below |
+| 9 | Orchestrator | `typer` CLI first. Dagster later as a thin wrapper over the same core functions |
+| 10 | Storage layout | Medallion. See "Layout" below |
+| 11 | Schema drift | Per-feed contract `contracts/<feed>.yaml`. See "Schema contracts" below |
+| 12 | Bad rows | Flag, don't drop. Quarantine table later |
+| 13 | Observability | `structlog` JSON lines + `ops.*` tables in DuckDB + `pipeline status` |
+| 14 | Alerts | Exit codes + scheduled GitHub Action (latest month only). `notify()` seam for webhook / Dagster later |
+| 15 | Testing | Unit + integration (real DuckDB, tiny fixtures, faked HTTP) + dbt tests. TDD |
+| 16 | Build order | Thin vertical slices, one branch + PR each |
+
+## Layout
+
+```
+data/                                   # gitignored
+  raw/tlc/feed=yellow/year=2024/month=01/yellow_tripdata_2024-01.parquet
+  raw/weather/year=2024/month=01/open_meteo.json
+warehouse.duckdb                        # gitignored
+  raw.*       loaded as-is + _source_file, _loaded_at, _run_id
+  staging.*   dbt: renamed, typed, yellow+green conformed, DQ flags
+  marts.*     dbt: rides_weather_hourly, rides_weather_daily, dq_summary
+  ops.*       ledger, runs, stage_metrics, freshness view
+logs/run_<id>.jsonl                     # gitignored
+contracts/yellow.yaml, contracts/green.yaml
+```
+
+## Ledger
+
+One row per source unit `(feed, month)`; weather is feed `weather`.
+
+Columns: `source_url`, remote `etag` / `content_length` / `last_modified`, `local_path`, `sha256`, `row_count`, `status`, `attempts`, `error`, `created_at`, `updated_at`, `run_id`.
+
+Status flow: `pending → downloaded → validated → loaded`, any step `→ failed`. Allowed transitions live in one map and are unit tested.
+
+Rerun rules:
+- `loaded` and remote etag unchanged → skip.
+- `loaded` and remote etag changed → redo.
+- `failed` → retry.
+
+Idempotency:
+- Download to a temp path, then atomic rename. No partial files.
+- Load = `DELETE WHERE feed=? AND month=?` + `INSERT` in one transaction. Rerunning any month gives the same result.
+
+## Schema contracts
+
+`contracts/<feed>.yaml`: column → type, required/optional, known aliases (e.g. `Airport_fee` → `airport_fee`).
+
+- Known drift (alias, castable type): normalize + cast, load.
+- Unknown new column: load it into raw, log a `schema_drift` warning, note it in the ledger.
+- Required column missing or uncastable: file → `failed` with reason. Other months continue.
+
+## Data quality
+
+Staging adds one boolean per rule plus `is_valid`. Rules are defined once (macro or seed: name, SQL condition, description) so docs and code match.
+
+Starting rules: negative fare, zero distance, dropoff before pickup, pickup outside the file's month, duration > 10h, `passenger_count` 0 or null.
+
+Marts use `is_valid` rows only. `dq_summary` counts each flag per feed per month. dbt threshold tests: warn > 2% invalid in a month, error > 10%.
+
+## Observability
+
+- Logs: `structlog` JSON to stdout + `logs/run_<id>.jsonl`. Every line has `run_id`, `feed`, `month`, `stage`, `duration_ms`.
+- `ops.runs`: run_id, command, start/end, status, git SHA.
+- `ops.stage_metrics`: run_id, feed, month, stage, rows_in, rows_out, bytes, duration_ms, status.
+- `ops.freshness`: latest loaded month per feed vs latest available upstream.
+- `pipeline status`: ledger summary, recent runs, failures, lag.
+
+## Alerts
+
+Exit codes: `0` ok, `1` failures, `2` warnings only (warning exit is behind a flag).
+
+Scheduled GitHub Action runs the latest month only (small); full backfill stays local. Warnings go to `$GITHUB_STEP_SUMMARY`. A failed workflow emails the owner.
+
+`notify(event)` is the single seam. It only logs by default. A webhook or Dagster sensor plugs in later without touching callers.
+
+## Testing
+
+- Unit (`pytest`): ledger transitions, contract parsing, alias/cast rules, month discovery, exit-code logic. No network.
+- Integration: real DuckDB in `tmp_path` via the `fsspec` seam. Tiny Parquet fixtures (~20 rows) per drift case and per bad-row rule. HTTP faked (`respx`). Run-twice tests prove idempotency.
+- dbt: schema tests + unit tests for flag logic, on fixtures.
+- PR CI: `ruff` + `mypy` + `pytest` + `dbt build` on fixtures. No network, under 2 minutes.
+- Live smoke: the scheduled latest-month Action.
+
+## Slices
+
+| Slice | Branch | Scope |
+|---|---|---|
+| 1 | `slice-1-yellow-e2e` | Yellow 2024-01 + weather 2024-01: download → ledger → contract → raw load → staging → hourly mart → `pipeline status` |
+| 2 | `slice-2-green-dq` | Green, union + conform, DQ flags, `dq_summary` |
+| 3 | `slice-3-backfill` | Full 2019+ backfill, drift cases, failure / retry / etag-redo paths |
+| 4 | `slice-4-polish` | Daily rollup, zone seed, CI, scheduled Action, README with charts |
+| Later | | Dagster wrapper, quarantine table, webhook notify, FHVHV feed, forecast-accuracy scoring |
+
+## Design patterns
+
+Reviewed against the GoF catalog. Most variation here is small, so plain Python idioms win over class hierarchies.
+
+- **Strategy (as a `Protocol`)**: `Source` with `discover_months()` and `fetch(month)`. TLC and Open-Meteo differ in how they find and fetch units; the ledger runner, contract check and load are shared. Adding FHVHV is a new config entry for the TLC source, not a new class.
+- **Facade, light**: `pipeline.core` exposes `ingest(feed, months)`, `transform()`, `status()`. The CLI and later Dagster assets both call only these. Keep it thin so it doesn't become a god object.
+- **Not State**: the ledger has 5 statuses and simple transitions. An allowed-transitions dict plus one `advance()` function is clearer than a class per state.
+- **Not Chain of Responsibility**: contract checks are an ordered list of functions run in a loop.
+- **Not Observer (yet)**: `notify()` is one function. It becomes a list of sinks only when a second sink (webhook) actually arrives.
+- **Adapter already exists**: `fsspec` is the storage adapter. No wrapper class of our own.
