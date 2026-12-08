@@ -28,6 +28,7 @@ Portfolio / learning project. How the pipeline is built is the point: idempotent
 | 14 | Alerts | Exit codes + scheduled GitHub Action (latest month only). `notify()` seam for webhook / Dagster later |
 | 15 | Testing | Unit + integration (real DuckDB, tiny fixtures, faked HTTP) + dbt tests. TDD |
 | 16 | Build order | Thin vertical slices, one branch + PR each |
+| 17 | Dashboard | Evidence.dev static site on GitHub Pages, built from mart aggregates only. See "Dashboard" below |
 
 ## Layout
 
@@ -139,7 +140,18 @@ Scheduled GitHub Action runs the latest month only (small); full backfill stays 
 | 2 | `slice-2-green-dq` | Green, union + conform, DQ flags, `dq_summary` |
 | 3 | `slice-3-backfill` | Full 2019+ backfill, drift cases, failure / retry / etag-redo paths |
 | 4 | `slice-4-polish` | Daily rollup, zone seed, scheduled Action, README with charts. Pin GitHub Actions to commit SHAs + Dependabot for action updates (before the workflow gains schedules or secrets) |
+| 5 | `slice-5-dashboard` | Evidence.dev site on GitHub Pages over the marts. See "Dashboard" |
 | Later | | Dagster wrapper, quarantine table, webhook notify, FHVHV feed, forecast-accuracy scoring |
+
+## Dashboard
+
+Slice 5, after the backfill and daily rollup exist. Evidence.dev: pages are markdown + SQL, built into a static site, $0 on GitHub Pages.
+
+- Project in `dashboard/`. Its DuckDB source reads **marts only** (`rides_weather_hourly`, `rides_weather_daily`, `dq_summary`, plus run freshness from `ops.runs`). Raw and staging stay private; the public site shows aggregates, never row-level trips.
+- Pages: overview (rides and weather over time), weather effects (rides / fare / tip % / speed vs temperature, rain, snow; rain vs dry same-hour comparison), data quality (`dq_summary` per feed per month), freshness (latest loaded month per feed, last run status).
+- Toolchain: Node is new to the repo. Pin Node and Evidence versions, commit `package-lock.json`, `npm ci` only.
+- Tests: CI builds the site with `build:strict` against the tiny test warehouse (no network), so a broken query or renamed column fails the PR.
+- Open question for the slice-start grilling: where the published build gets its data. CI only holds the latest month, not full history. Options: (a) build locally from the full warehouse and deploy the static output to Pages; (b) publish a small mart extract (parquet of aggregates) as a release asset that the scheduled Action appends to and builds from. Leaning (a) first, (b) if the site should refresh on its own.
 
 ## Design patterns
 
