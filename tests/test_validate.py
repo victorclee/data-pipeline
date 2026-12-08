@@ -8,9 +8,10 @@ from structlog.testing import capture_logs
 
 from tlc_weather import db
 from tlc_weather.contracts import ColumnSpec, Contract, check_schema, load_contract
-from tlc_weather.ingest import raw_path
 from tlc_weather.ledger import Ledger, RemoteMeta, Status
 from tlc_weather.metrics import StageMetrics
+from tlc_weather.sources import raw_path
+from tlc_weather.tlc_source import tlc_filename
 from tlc_weather.validate import validate_month
 
 REPO = Path(__file__).resolve().parents[1]
@@ -66,7 +67,7 @@ class Env:
 
     @property
     def dest(self) -> Path:
-        return Path(raw_path(str(self.raw_root), "yellow", MONTH))
+        return Path(raw_path(str(self.raw_root), "yellow", MONTH, tlc_filename("yellow", MONTH)))
 
     def downloaded(self, select: str | None = GOOD_SELECT, raw: bytes | None = None) -> None:
         self.dest.parent.mkdir(parents=True, exist_ok=True)

@@ -5,14 +5,15 @@ leaves the previous load (and ledger state) intact. Known columns are renamed to
 canonical names and cast; unknown columns are packed into the `_extra` JSON column.
 """
 
-import time
+from functools import partial
 
 import duckdb
 
 from tlc_weather.contracts import Contract, check_schema
-from tlc_weather.ingest import raw_path
 from tlc_weather.ledger import Ledger, Status
-from tlc_weather.metrics import StageMetric, StageMetrics
+from tlc_weather.metrics import StageMetrics, StageOutcome, run_stage
+from tlc_weather.sources import raw_path
+from tlc_weather.tlc_source import tlc_filename
 from tlc_weather.validate import read_schema
 
 STAGE = "load"
@@ -55,8 +56,8 @@ def build_insert(contract: Contract, actual: dict[str, str], path: str) -> str:
         extra = f"json_object({pairs})"
     else:
         extra = "NULL::JSON"
-    targets += ["month", "_extra", "_run_id"]
-    exprs += ["?", extra, "?"]
+    targets += ["month", "_extra", "_run_id", "_source_file"]
+    exprs += ["?", extra, "?", _literal(path)]
     return (
         f"INSERT INTO {raw_table(contract.feed)} ({', '.join(targets)}) "
         f"SELECT {', '.join(exprs)} "
@@ -77,21 +78,10 @@ def load_month(
 
     Always writes one stage_metrics row with rows_in (file) and rows_out (inserted).
     """
-    started = time.monotonic()
-    outcome, label, rows_in, rows_out = _load(conn, contract, ledger, raw_root, month, run_id)
-    metrics.record(
-        StageMetric(
-            run_id=run_id,
-            stage=STAGE,
-            feed=contract.feed,
-            month=month,
-            status=label,
-            rows_in=rows_in,
-            rows_out=rows_out,
-            duration_ms=int((time.monotonic() - started) * 1000),
-        )
+    body = partial(_load, conn, contract, ledger, raw_root, month, run_id)
+    return run_stage(
+        metrics, run_id=run_id, stage=STAGE, feed=contract.feed, month=month, body=body
     )
-    return outcome
 
 
 def _load(
@@ -101,13 +91,13 @@ def _load(
     raw_root: str,
     month: str,
     run_id: str,
-) -> tuple[Status | None, str, int | None, int | None]:
+) -> StageOutcome:
     feed = contract.feed
     entry = ledger.get(feed, month)
     if entry is None or entry.status is not Status.VALIDATED:
-        return (entry.status if entry else None), "skipped", None, None
+        return StageOutcome(entry.status if entry else None, "skipped")
 
-    path = raw_path(raw_root, feed, month)
+    path = raw_path(raw_root, feed, month, tlc_filename(feed, month))
     rows_in: int | None = None
     conn.begin()
     try:
@@ -124,5 +114,5 @@ def _load(
     except (duckdb.Error, ValueError) as exc:
         conn.rollback()
         ledger.fail(feed, month, run_id, f"load failed: {exc}")
-        return Status.FAILED, Status.FAILED.value, rows_in, None
-    return Status.LOADED, Status.LOADED.value, rows_in, rows_out
+        return StageOutcome(Status.FAILED, "failed", rows_in=rows_in)
+    return StageOutcome(Status.LOADED, "loaded", rows_in=rows_in, rows_out=rows_out)

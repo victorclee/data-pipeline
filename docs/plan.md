@@ -18,7 +18,7 @@ Portfolio / learning project. How the pipeline is built is the point: idempotent
 | 4 | TLC feeds | Yellow + green. Feeds are config, so FHVHV later is a one-PR demo |
 | 5 | History | 2019-01 onward (start month in config). Discover available months; TLC lags ~2 months |
 | 6 | Mart | Trip volume + economics (avg fare, tip %, duration, speed), citywide hourly + daily rollup. Zone lookup as a dbt seed (pickup borough dim), no zone-level weather claims. Tip % is card-only |
-| 7 | Weather | Open-Meteo historical archive (ERA5), Central Park (40.78, -73.97), hourly `temperature_2m`, `precipitation`, `rain`, `snowfall`, `wind_speed_10m`, `weather_code`. Fetched per month. Raw JSON saved before parsing |
+| 7 | Weather | Open-Meteo historical archive (ERA5), Central Park (40.78, -73.97), hourly `temperature_2m`, `precipitation`, `rain`, `snowfall`, `wind_speed_10m`, `weather_code`. Fetched per month in UTC (`timezone=GMT`); NYC local time + DST handled in dbt staging. Raw JSON saved before parsing. No ETag: a month is published once month end + 5 days (archive lag) has passed, and a loaded month is final. Validate checks variables, hour count, hourly sequence, units and timezone; nulls become a ledger note. API snaps to the ERA5 grid cell (≈40.81, -74.02), stored as `grid_latitude/longitude` |
 | 8 | Ledger | DuckDB table, one row per (feed, month). See "Ledger" below |
 | 9 | Orchestrator | `typer` CLI first. Dagster later as a thin wrapper over the same core functions |
 | 10 | Storage layout | Medallion. See "Layout" below |
@@ -33,8 +33,8 @@ Portfolio / learning project. How the pipeline is built is the point: idempotent
 
 ```
 data/                                   # gitignored
-  raw/tlc/feed=yellow/year=2024/month=01/yellow_tripdata_2024-01.parquet
-  raw/weather/year=2024/month=01/open_meteo.json
+  raw/yellow/month=2024-01/yellow_2024-01.parquet
+  raw/weather/month=2024-01/open_meteo.json
 warehouse.duckdb                        # gitignored
   raw.*       loaded as-is + _source_file, _loaded_at, _run_id
   staging.*   dbt: renamed, typed, yellow+green conformed, DQ flags
@@ -124,7 +124,7 @@ Scheduled GitHub Action runs the latest month only (small); full backfill stays 
 
 Reviewed against the GoF catalog. Most variation here is small, so plain Python idioms win over class hierarchies.
 
-- **Strategy (as a `Protocol`)**: `Source` with `discover_months()` and `fetch(month)`. TLC and Open-Meteo differ in how they find and fetch units; the ledger runner, contract check and load are shared. Adding FHVHV is a new config entry for the TLC source, not a new class.
+- **Strategy (as a `Protocol`)**: `sources.Source` with `filename(month)`, `remote_meta(month)` (None = not published) and `fetch(month, dest, fs)`. `TlcSource` and `OpenMeteoSource` differ in how they find and fetch a month; `ingest_month`, the ledger, `atomic_download` and `run_stage` metrics are shared. Validate/load differ per format (parquet contract vs JSON checks) and are separate functions, not a second strategy. Adding FHVHV is a new `TlcSource(feed=...)` + contract, not a new class.
 - **Facade, light**: `pipeline.core` exposes `ingest(feed, months)`, `transform()`, `status()`. The CLI and later Dagster assets both call only these. Keep it thin so it doesn't become a god object.
 - **Not State**: the ledger has 5 statuses and simple transitions. An allowed-transitions dict plus one `advance()` function is clearer than a class per state.
 - **Not Chain of Responsibility**: contract checks are an ordered list of functions run in a loop.

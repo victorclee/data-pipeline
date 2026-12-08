@@ -69,6 +69,25 @@ MIGRATIONS: list[str] = [
         _loaded_at TIMESTAMPTZ NOT NULL DEFAULT current_timestamp
     );
     """,
+    # 3: lineage column on yellow; raw hourly weather (UTC, one row per hour)
+    """
+    ALTER TABLE raw.yellow_trips ADD COLUMN _source_file VARCHAR;
+    CREATE TABLE raw.weather_hourly (
+        observed_at_utc TIMESTAMP NOT NULL,
+        temperature_2m DOUBLE,
+        precipitation DOUBLE,
+        rain DOUBLE,
+        snowfall DOUBLE,
+        wind_speed_10m DOUBLE,
+        weather_code INTEGER,
+        grid_latitude DOUBLE,
+        grid_longitude DOUBLE,
+        month VARCHAR NOT NULL,
+        _source_file VARCHAR,
+        _run_id VARCHAR NOT NULL,
+        _loaded_at TIMESTAMPTZ NOT NULL DEFAULT current_timestamp
+    );
+    """,
 ]
 
 _BOOKKEEPING = """

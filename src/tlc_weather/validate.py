@@ -1,14 +1,15 @@
 """Validate step: check a downloaded file's schema against its feed contract."""
 
-import time
+from functools import partial
 
 import duckdb
 import structlog
 
 from tlc_weather.contracts import Contract, check_schema
-from tlc_weather.ingest import raw_path
 from tlc_weather.ledger import Ledger, Status
-from tlc_weather.metrics import StageMetric, StageMetrics
+from tlc_weather.metrics import StageMetrics, StageOutcome, run_stage
+from tlc_weather.sources import raw_path
+from tlc_weather.tlc_source import tlc_filename
 
 STAGE = "validate"
 log = structlog.get_logger()
@@ -40,19 +41,10 @@ def validate_month(
     Other months are left alone: returns their status (None if never ingested).
     Unknown columns log a warning but still pass. Always writes one stage_metrics row.
     """
-    started = time.monotonic()
-    outcome, label = _validate(conn, contract, ledger, raw_root, month, run_id)
-    metrics.record(
-        StageMetric(
-            run_id=run_id,
-            stage=STAGE,
-            feed=contract.feed,
-            month=month,
-            status=label,
-            duration_ms=int((time.monotonic() - started) * 1000),
-        )
+    body = partial(_validate, conn, contract, ledger, raw_root, month, run_id)
+    return run_stage(
+        metrics, run_id=run_id, stage=STAGE, feed=contract.feed, month=month, body=body
     )
-    return outcome
 
 
 def _validate(
@@ -62,17 +54,17 @@ def _validate(
     raw_root: str,
     month: str,
     run_id: str,
-) -> tuple[Status | None, str]:
+) -> StageOutcome:
     feed = contract.feed
     entry = ledger.get(feed, month)
     if entry is None or entry.status is not Status.DOWNLOADED:
-        return (entry.status if entry else None), "skipped"
+        return StageOutcome(entry.status if entry else None, "skipped")
 
     try:
-        actual = read_schema(conn, raw_path(raw_root, feed, month))
+        actual = read_schema(conn, raw_path(raw_root, feed, month, tlc_filename(feed, month)))
     except duckdb.Error as exc:
         ledger.fail(feed, month, run_id, f"unreadable parquet: {exc}")
-        return Status.FAILED, Status.FAILED.value
+        return StageOutcome(Status.FAILED, "failed")
 
     result = check_schema(contract, actual)
     note = None
@@ -81,7 +73,7 @@ def _validate(
         note = "schema_drift: " + ", ".join(result.unknown)
     if not result.ok:
         ledger.fail(feed, month, run_id, "; ".join(result.errors))
-        return Status.FAILED, Status.FAILED.value
+        return StageOutcome(Status.FAILED, "failed")
 
     ledger.advance(feed, month, Status.VALIDATED, run_id, note=note)
-    return Status.VALIDATED, Status.VALIDATED.value
+    return StageOutcome(Status.VALIDATED, "validated")

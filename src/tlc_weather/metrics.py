@@ -5,10 +5,14 @@ cannot write one without the other.
 """
 
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 import duckdb
 import structlog
+
+from tlc_weather.ledger import Status
 
 log = structlog.get_logger()
 
@@ -57,3 +61,42 @@ class StageMetrics:
             [run_id],
         ).fetchall()
         return [StageMetric(*row) for row in rows]
+
+
+@dataclass(frozen=True)
+class StageOutcome:
+    """What a step body reports back; run_stage turns it into a metric row."""
+
+    status: Status | None
+    label: str
+    rows_in: int | None = None
+    rows_out: int | None = None
+    size_bytes: int | None = None
+
+
+def run_stage(
+    metrics: StageMetrics,
+    *,
+    run_id: str,
+    stage: str,
+    feed: str,
+    month: str,
+    body: Callable[[], StageOutcome],
+) -> Status | None:
+    """Time body(), record exactly one stage_metrics row, return the ledger status."""
+    started = time.monotonic()
+    out = body()
+    metrics.record(
+        StageMetric(
+            run_id=run_id,
+            stage=stage,
+            feed=feed,
+            month=month,
+            status=out.label,
+            rows_in=out.rows_in,
+            rows_out=out.rows_out,
+            size_bytes=out.size_bytes,
+            duration_ms=int((time.monotonic() - started) * 1000),
+        )
+    )
+    return out.status

@@ -8,10 +8,11 @@ import pytest
 
 from tlc_weather import db
 from tlc_weather.contracts import Contract, load_contract
-from tlc_weather.ingest import raw_path
 from tlc_weather.ledger import Ledger, RemoteMeta, Status
 from tlc_weather.load import TYPE_SQL, load_month
 from tlc_weather.metrics import StageMetrics
+from tlc_weather.sources import raw_path
+from tlc_weather.tlc_source import tlc_filename
 
 REPO = Path(__file__).resolve().parents[1]
 YELLOW = load_contract(REPO / "contracts" / "yellow.yaml")
@@ -44,7 +45,7 @@ class Env:
 
     def validated(self, select: str, run_id: str = "r1") -> None:
         """Put a file on disk and move its ledger entry to validated."""
-        dest = Path(raw_path(str(self.raw_root), "yellow", MONTH))
+        dest = Path(raw_path(str(self.raw_root), "yellow", MONTH, tlc_filename("yellow", MONTH)))
         dest.parent.mkdir(parents=True, exist_ok=True)
         self.conn.execute(f"COPY ({select}) TO '{dest}' (FORMAT parquet)")
         meta = RemoteMeta("https://cdn.example/y.parquet", '"v1"', 1)
@@ -182,3 +183,12 @@ def test_metric_counts_rows_in_and_out(env: Env) -> None:
 
     [m] = env.metrics.for_run("r1")
     assert (m.stage, m.status, m.rows_in, m.rows_out) == ("load", "loaded", 4, 4)
+
+
+def test_rows_record_source_file(env: Env) -> None:
+    env.validated(trips(2))
+
+    env.run()
+
+    path = raw_path(str(env.raw_root), "yellow", MONTH, tlc_filename("yellow", MONTH))
+    assert env.rows("SELECT DISTINCT _source_file FROM raw.yellow_trips") == [(path,)]
