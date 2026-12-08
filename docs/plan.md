@@ -65,6 +65,8 @@ Idempotency:
 
 `contracts/<feed>.yaml`: column → type, required/optional, known aliases (e.g. `Airport_fee` → `airport_fee`).
 
+Types are families, not exact DuckDB types: `int`, `float`, `number` (int or float), `timestamp`, `string`. TLC drifts physical types across years (e.g. `passenger_count` DOUBLE vs BIGINT). Names match case-insensitively, then aliases. Schema is read from the parquet footer with `hive_partitioning = false` (else the `month=` folder shows up as a column).
+
 - Known drift (alias, castable type): normalize + cast, load.
 - Unknown new column: load it into raw, log a `schema_drift` warning, note it in the ledger.
 - Required column missing or uncastable: file → `failed` with reason. Other months continue.
