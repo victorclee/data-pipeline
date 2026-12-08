@@ -107,17 +107,17 @@ Scheduled GitHub Action runs the latest month only (small); full backfill stays 
 - Unit (`pytest`): ledger transitions, contract parsing, alias/cast rules, month discovery, exit-code logic. No network.
 - Integration: real DuckDB in `tmp_path` via the `fsspec` seam. Tiny Parquet fixtures (~20 rows) per drift case and per bad-row rule. HTTP faked (`respx`). Run-twice tests prove idempotency.
 - dbt: schema tests + unit tests for flag logic, on fixtures.
-- PR CI: `ruff` + `mypy` + `pytest` + `dbt build` on fixtures. No network, under 2 minutes.
+- PR CI (`.github/workflows/ci.yml`, on PRs and pushes to `main`): `uv sync --locked`, `ruff check`, `ruff format --check`, `mypy`, `pytest`; `dbt build` on fixtures once dbt exists. No network, under 2 minutes.
 - Live smoke: the scheduled latest-month Action.
 
 ## Slices
 
 | Slice | Branch | Scope |
 |---|---|---|
-| 1 | `slice-1-yellow-e2e` | Yellow 2024-01 + weather 2024-01: download → ledger → contract → raw load → staging → hourly mart → `pipeline status` |
+| 1 | `slice-1-yellow-e2e` | Yellow 2024-01 + weather 2024-01: download → ledger → contract → raw load → staging → hourly mart → `pipeline status`. PR CI (pulled forward from slice 4 so every later PR is checked) |
 | 2 | `slice-2-green-dq` | Green, union + conform, DQ flags, `dq_summary` |
 | 3 | `slice-3-backfill` | Full 2019+ backfill, drift cases, failure / retry / etag-redo paths |
-| 4 | `slice-4-polish` | Daily rollup, zone seed, CI, scheduled Action, README with charts |
+| 4 | `slice-4-polish` | Daily rollup, zone seed, scheduled Action, README with charts |
 | Later | | Dagster wrapper, quarantine table, webhook notify, FHVHV feed, forecast-accuracy scoring |
 
 ## Design patterns
@@ -127,6 +127,6 @@ Reviewed against the GoF catalog. Most variation here is small, so plain Python 
 - **Strategy (as a `Protocol`)**: `sources.Source` with `filename(month)`, `remote_meta(month)` (None = not published) and `fetch(month, dest, fs)`. `TlcSource` and `OpenMeteoSource` differ in how they find and fetch a month; `ingest_month`, the ledger, `atomic_download` and `run_stage` metrics are shared. Validate/load differ per format (parquet contract vs JSON checks) and are separate functions, not a second strategy. Adding FHVHV is a new `TlcSource(feed=...)` + contract, not a new class.
 - **Facade, light**: `pipeline.core` exposes `ingest(feed, months)`, `transform()`, `status()`. The CLI and later Dagster assets both call only these. Keep it thin so it doesn't become a god object.
 - **Not State**: the ledger has 5 statuses and simple transitions. An allowed-transitions dict plus one `advance()` function is clearer than a class per state.
-- **Not Chain of Responsibility**: contract checks are an ordered list of functions run in a loop.
+- **Not Chain of Responsibility**: contract checks are plain functions (`check_schema`, `check_weather`) that collect every error into a list, so one failure report shows all problems.
 - **Not Observer (yet)**: `notify()` is one function. It becomes a list of sinks only when a second sink (webhook) actually arrives.
 - **Adapter already exists**: `fsspec` is the storage adapter. No wrapper class of our own.
