@@ -6,7 +6,7 @@ implementation (TLC parquet, Open-Meteo JSON), not a change to the runner.
 
 import hashlib
 import posixpath
-from typing import Any, Protocol
+from typing import Protocol
 
 import httpx
 from fsspec import AbstractFileSystem
@@ -41,7 +41,6 @@ def atomic_download(
     url: str,
     dest: str,
     fs: AbstractFileSystem,
-    params: dict[str, Any] | None = None,
 ) -> str:
     """Stream url to dest via dest.tmp + rename. Returns sha256.
 
@@ -51,7 +50,7 @@ def atomic_download(
     digest = hashlib.sha256()
     fs.makedirs(posixpath.dirname(dest), exist_ok=True)
     try:
-        with http.stream("GET", url, params=params) as resp:
+        with http.stream("GET", url) as resp:
             resp.raise_for_status()
             with fs.open(tmp, "wb") as out:
                 for chunk in resp.iter_bytes(_CHUNK):

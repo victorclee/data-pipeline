@@ -13,7 +13,7 @@ Portfolio / learning project. How the pipeline is built is the point: idempotent
 | # | Topic | Decision |
 |---|---|---|
 | 1 | Goal | Portfolio / learning |
-| 2 | Run location | Local now, cloud later. All file I/O goes through `fsspec` (`file://` now, `s3://` later) |
+| 2 | Run location | Local now, cloud later. Downloads write through `fsspec` (`file://` now, `s3://` later). Validate/load still read local paths (DuckDB, `pathlib`); going to S3 also needs DuckDB `httpfs` + credentials there |
 | 3 | Stack | Python 3.12 + `uv` + DuckDB. Python owns ingestion, dbt-duckdb owns transforms |
 | 4 | TLC feeds | Yellow + green. Feeds are config, so FHVHV later is a one-PR demo |
 | 5 | History | 2019-01 onward (start month in config). Discover available months; TLC lags ~2 months |
@@ -39,7 +39,7 @@ warehouse.duckdb                        # gitignored
   raw.*       loaded as-is + _source_file, _loaded_at, _run_id
   staging.*   dbt: renamed, typed, yellow+green conformed, DQ flags
   marts.*     dbt: rides_weather_hourly, rides_weather_daily, dq_summary
-  ops.*       ledger, runs, stage_metrics, freshness view
+  ops.*       ledger, runs, stage_metrics, schema_migrations
 logs/run_<id>.jsonl                     # gitignored
 contracts/yellow.yaml, contracts/green.yaml
 ```
@@ -48,7 +48,7 @@ contracts/yellow.yaml, contracts/green.yaml
 
 One row per source unit `(feed, month)`; weather is feed `weather`.
 
-Columns: `source_url`, remote `etag` / `content_length` / `last_modified`, `local_path`, `sha256`, `row_count`, `status`, `attempts`, `error`, `note` (e.g. `schema_drift: <cols>`), `created_at`, `updated_at`, `run_id`.
+Columns: `feed`, `month`, `status`, `source_url`, `etag`, `run_id`, `sha256`, `row_count`, `error`, `note` (e.g. `schema_drift: <cols>`), `attempts`; `updated_at` to add with `pipeline status`. Not stored: local path (derived by `raw_path`), `last_modified` (etag covers change detection), `content_length` (checked at download, see below).
 
 Status flow: `pending → downloaded → validated → loaded`, any step `→ failed`. Allowed transitions live in one map and are unit tested.
 
@@ -59,6 +59,7 @@ Rerun rules:
 
 Idempotency:
 - Download to a temp path, then atomic rename. No partial files.
+- Downloaded size must equal the HEAD `Content-Length`; a mismatch means the file changed upstream mid-run, so the month fails and retries next run.
 - Load = `DELETE WHERE month=?` + `INSERT` + ledger `loaded` in one transaction (one `raw.<feed>_trips` table per feed). Rerunning any month gives the same result; a failed insert leaves the previous load intact.
 
 ## Warehouse migrations
@@ -91,12 +92,12 @@ Marts use `is_valid` rows only. `dq_summary` counts each flag per feed per month
 - `configure_logging(run_id, log_dir)` sends every structlog event (with `run_id`, `level`, UTC `timestamp`) to `logs/run_<id>.jsonl` and readable to stderr.
 - Every `ops.stage_metrics` row is also logged as a `stage.done` structlog event (level `error` if failed). Written in one call, so they cannot drift apart.
 - `ops.stage_metrics`: run_id, feed, month, stage, rows_in, rows_out, size_bytes, duration_ms, status, recorded_at. One row per step call, including skips (ingest statuses: `unpublished`, `skipped`, `downloaded`, `failed`).
-- `ops.freshness`: latest loaded month per feed vs latest available upstream.
+- Freshness (latest loaded month per feed vs latest available upstream) is a query inside `pipeline status`, not a stored view.
 - `pipeline status`: ledger summary, recent runs, failures, lag.
 
 ## Alerts
 
-Exit codes: `0` ok, `1` failures, `2` warnings only (warning exit is behind a flag).
+Exit codes: `0` ok, `1` failures. `2` = warnings only, behind a flag, added in slice 4 with the scheduled Action.
 
 Scheduled GitHub Action runs the latest month only (small); full backfill stays local. Warnings go to `$GITHUB_STEP_SUMMARY`. A failed workflow emails the owner.
 
@@ -125,7 +126,7 @@ Scheduled GitHub Action runs the latest month only (small); full backfill stays 
 Reviewed against the GoF catalog. Most variation here is small, so plain Python idioms win over class hierarchies.
 
 - **Strategy (as a `Protocol`)**: `sources.Source` with `filename(month)`, `remote_meta(month)` (None = not published) and `fetch(month, dest, fs)`. `TlcSource` and `OpenMeteoSource` differ in how they find and fetch a month; `ingest_month`, the ledger, `atomic_download` and `run_stage` metrics are shared. Validate/load differ per format (parquet contract vs JSON checks) and are separate functions, not a second strategy. Adding FHVHV is a new `TlcSource(feed=...)` + contract, not a new class.
-- **Facade, light**: `pipeline.core` exposes `ingest(feed, months)`, `transform()`, `status()`. The CLI and later Dagster assets both call only these. Keep it thin so it doesn't become a god object.
+- **Facade, light**: `pipeline.core` is a few plain functions (`ingest(feed, months)`, `transform()`, `status()`), no class. The CLI and later Dagster assets both call only these. Keep it thin so it doesn't become a god object.
 - **Not State**: the ledger has 5 statuses and simple transitions. An allowed-transitions dict plus one `advance()` function is clearer than a class per state.
 - **Not Chain of Responsibility**: contract checks are plain functions (`check_schema`, `check_weather`) that collect every error into a list, so one failure report shows all problems.
 - **Not Observer (yet)**: `notify()` is one function. It becomes a list of sinks only when a second sink (webhook) actually arrives.

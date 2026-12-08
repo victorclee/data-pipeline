@@ -1,16 +1,12 @@
 import json
-from collections.abc import Iterator
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import duckdb
 import pytest
+from conftest import Warehouse
 
-from tlc_weather import db
-from tlc_weather.ledger import Ledger, RemoteMeta, Status
-from tlc_weather.metrics import StageMetrics
+from tlc_weather.ledger import Status
 from tlc_weather.sources import raw_path
 from tlc_weather.weather import (
     EXPECTED_UNITS,
@@ -90,13 +86,7 @@ def test_nulls_are_a_note_not_an_error() -> None:
 # --- steps against a real warehouse --------------------------------------------
 
 
-@dataclass
-class Env:
-    conn: duckdb.DuckDBPyConnection
-    ledger: Ledger
-    metrics: StageMetrics
-    raw_root: Path
-
+class Env(Warehouse):
     @property
     def path(self) -> Path:
         return Path(raw_path(str(self.raw_root), "weather", MONTH, "open_meteo.json"))
@@ -105,8 +95,7 @@ class Env:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         raw = content if isinstance(content, bytes) else json.dumps(content).encode()
         self.path.write_bytes(raw)
-        self.ledger.register("weather", MONTH, RemoteMeta("https://om.example", None, None), run_id)
-        self.ledger.advance("weather", MONTH, Status.DOWNLOADED, run_id, sha256="x")
+        self.at_status("weather", MONTH, Status.DOWNLOADED, run_id, etag=None)
 
     def validate(self, run_id: str = "r1") -> Status | None:
         args = (self.conn, self.ledger, self.metrics, str(self.raw_root), MONTH, run_id)
@@ -117,16 +106,12 @@ class Env:
         return load_weather_month(*args)
 
     def entry_error(self) -> str | None:
-        entry = self.ledger.get("weather", MONTH)
-        assert entry is not None
-        return entry.error
+        return self.entry("weather", MONTH).error
 
 
 @pytest.fixture
-def env(tmp_path: Path) -> Iterator[Env]:
-    conn = db.connect(":memory:")
-    yield Env(conn, Ledger(conn), StageMetrics(conn), tmp_path / "raw")
-    conn.close()
+def env(wh: Warehouse) -> Env:
+    return Env(wh.conn, wh.ledger, wh.metrics, wh.raw_root)
 
 
 def test_validate_good_file(env: Env) -> None:
@@ -161,8 +146,7 @@ def test_validate_records_null_note(env: Env) -> None:
 
     env.validate()
 
-    entry = env.ledger.get("weather", MONTH)
-    assert entry is not None
+    entry = env.entry("weather", MONTH)
     assert (entry.status, entry.note) == (Status.VALIDATED, "nulls: rain=1")
 
 
@@ -191,8 +175,7 @@ def test_load_inserts_one_row_per_hour(env: Env) -> None:
         "SELECT temperature_2m, weather_code FROM raw.weather_hourly ORDER BY observed_at_utc"
     ).fetchone()
     assert first == (0.0, 3)
-    entry = env.ledger.get("weather", MONTH)
-    assert entry is not None
+    entry = env.entry("weather", MONTH)
     assert (entry.status, entry.row_count) == (Status.LOADED, HOURS)
     load_metric = [m for m in env.metrics.for_run("r1") if m.stage == "load"]
     assert [(m.rows_in, m.rows_out) for m in load_metric] == [(HOURS, HOURS)]

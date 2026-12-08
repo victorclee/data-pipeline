@@ -53,5 +53,10 @@ def _ingest(
     except (httpx.HTTPError, OSError) as exc:
         ledger.fail(feed, month, run_id, f"{type(exc).__name__}: {exc}")
         return StageOutcome(Status.FAILED, "failed")
+    size = int(fs.size(dest))
+    if meta.content_length is not None and size != meta.content_length:
+        msg = f"size mismatch: HEAD said {meta.content_length} bytes, got {size}"
+        ledger.fail(feed, month, run_id, msg)
+        return StageOutcome(Status.FAILED, "failed", size_bytes=size)
     ledger.advance(feed, month, Status.DOWNLOADED, run_id, sha256=sha256)
-    return StageOutcome(Status.DOWNLOADED, "downloaded", size_bytes=int(fs.size(dest)))
+    return StageOutcome(Status.DOWNLOADED, "downloaded", size_bytes=size)

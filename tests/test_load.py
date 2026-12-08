@@ -1,16 +1,12 @@
 import json
-from collections.abc import Iterator
-from dataclasses import dataclass
 from pathlib import Path
 
-import duckdb
 import pytest
+from conftest import Warehouse
 
-from tlc_weather import db
 from tlc_weather.contracts import Contract, load_contract
-from tlc_weather.ledger import Ledger, RemoteMeta, Status
+from tlc_weather.ledger import Status
 from tlc_weather.load import TYPE_SQL, load_month
-from tlc_weather.metrics import StageMetrics
 from tlc_weather.sources import raw_path
 from tlc_weather.tlc_source import tlc_filename
 
@@ -36,37 +32,23 @@ def trips(n: int, fare: float = 10.0, extra_cols: str = "") -> str:
     """
 
 
-@dataclass
-class Env:
-    conn: duckdb.DuckDBPyConnection
-    ledger: Ledger
-    metrics: StageMetrics
-    raw_root: Path
-
+class Env(Warehouse):
     def validated(self, select: str, run_id: str = "r1") -> None:
         """Put a file on disk and move its ledger entry to validated."""
         dest = Path(raw_path(str(self.raw_root), "yellow", MONTH, tlc_filename("yellow", MONTH)))
         dest.parent.mkdir(parents=True, exist_ok=True)
         self.conn.execute(f"COPY ({select}) TO '{dest}' (FORMAT parquet)")
-        meta = RemoteMeta("https://cdn.example/y.parquet", '"v1"', 1)
-        self.ledger.register("yellow", MONTH, meta, run_id)
-        self.ledger.advance("yellow", MONTH, Status.DOWNLOADED, run_id, sha256="x")
-        self.ledger.advance("yellow", MONTH, Status.VALIDATED, run_id)
+        self.at_status("yellow", MONTH, Status.VALIDATED, run_id)
 
     def run(self, run_id: str = "r1", contract: Contract = YELLOW) -> Status | None:
         return load_month(
             self.conn, contract, self.ledger, self.metrics, str(self.raw_root), MONTH, run_id
         )
 
-    def rows(self, sql: str) -> list[tuple[object, ...]]:
-        return self.conn.execute(sql).fetchall()
-
 
 @pytest.fixture
-def env(tmp_path: Path) -> Iterator[Env]:
-    conn = db.connect(":memory:")
-    yield Env(conn, Ledger(conn), StageMetrics(conn), tmp_path / "raw")
-    conn.close()
+def env(wh: Warehouse) -> Env:
+    return Env(wh.conn, wh.ledger, wh.metrics, wh.raw_root)
 
 
 def test_raw_table_matches_contract(env: Env) -> None:
@@ -93,8 +75,7 @@ def test_validated_month_is_loaded_with_canonical_names(env: Env) -> None:
         (132, 236, 11.0, 1.75, MONTH, "r1"),
         (132, 236, 12.0, 1.75, MONTH, "r1"),
     ]
-    entry = env.ledger.get("yellow", MONTH)
-    assert entry is not None
+    entry = env.entry("yellow", MONTH)
     assert (entry.status, entry.row_count) == (Status.LOADED, 3)
 
 
@@ -124,8 +105,7 @@ def test_failed_insert_keeps_previous_rows(env: Env) -> None:
     assert env.run("r2") is Status.FAILED
 
     assert env.rows("SELECT count(*), any_value(_run_id) FROM raw.yellow_trips") == [(3, "r1")]
-    entry = env.ledger.get("yellow", MONTH)
-    assert entry is not None
+    entry = env.entry("yellow", MONTH)
     assert entry.status is Status.FAILED
     assert entry.error is not None and entry.error.startswith("load failed:")
 
@@ -138,8 +118,8 @@ def test_schema_mismatch_fails_before_touching_rows(env: Env) -> None:
     assert env.run("r2") is Status.FAILED
 
     assert env.rows("SELECT count(*) FROM raw.yellow_trips") == [(3,)]
-    entry = env.ledger.get("yellow", MONTH)
-    assert entry is not None and entry.error is not None
+    entry = env.entry("yellow", MONTH)
+    assert entry.error is not None
     assert "pu_location_id: expected int, got VARCHAR" in entry.error
 
 

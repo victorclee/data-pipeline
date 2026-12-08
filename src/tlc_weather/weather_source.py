@@ -42,18 +42,16 @@ class OpenMeteoSource:
         http: httpx.Client,
         today: Callable[[], date] = date.today,
         base_url: str = ARCHIVE_API,
-        location: tuple[float, float] = CENTRAL_PARK,
     ) -> None:
         self._http = http
         self._today = today
         self._base = base_url
-        self._lat, self._lon = location
 
     def url(self, month: str) -> str:
         first, last = month_bounds(month)
         params = {
-            "latitude": self._lat,
-            "longitude": self._lon,
+            "latitude": CENTRAL_PARK[0],
+            "longitude": CENTRAL_PARK[1],
             "start_date": first.isoformat(),
             "end_date": last.isoformat(),
             "hourly": ",".join(HOURLY_VARS),

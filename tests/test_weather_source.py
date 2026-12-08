@@ -3,16 +3,14 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-import duckdb
 import httpx
 import pytest
 import respx
+from conftest import Warehouse
 from fsspec.implementations.local import LocalFileSystem
 
-from tlc_weather import db
 from tlc_weather.ingest import ingest_month
-from tlc_weather.ledger import Ledger, Status
-from tlc_weather.metrics import StageMetrics
+from tlc_weather.ledger import Status
 from tlc_weather.weather_source import HOURLY_VARS, OpenMeteoSource
 
 BASE = "https://archive.example/v1/archive"
@@ -83,15 +81,15 @@ def test_fetch_api_error_raises(tmp_path: Path) -> None:
 
 
 @respx.mock
-def test_ingest_month_works_with_weather_source(tmp_path: Path) -> None:
-    conn: duckdb.DuckDBPyConnection = db.connect(":memory:")
-    ledger, metrics, src = Ledger(conn), StageMetrics(conn), source()
+def test_ingest_month_works_with_weather_source(wh: Warehouse) -> None:
+    src = source()
     respx.get(src.url("2024-01")).respond(200, content=b"{}")
 
-    status = ingest_month(src, ledger, metrics, LocalFileSystem(), str(tmp_path), "2024-01", "r1")
+    status = ingest_month(
+        src, wh.ledger, wh.metrics, LocalFileSystem(), str(wh.raw_root), "2024-01", "r1"
+    )
 
     assert status is Status.DOWNLOADED
-    assert (tmp_path / "weather" / "month=2024-01" / "open_meteo.json").exists()
-    entry = ledger.get("weather", "2024-01")
-    assert entry is not None
+    assert (wh.raw_root / "weather" / "month=2024-01" / "open_meteo.json").exists()
+    entry = wh.entry("weather", "2024-01")
     assert (entry.status, entry.etag) == (Status.DOWNLOADED, None)
