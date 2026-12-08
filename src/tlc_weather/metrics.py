@@ -28,29 +28,10 @@ class StageMetric:
 
 _COLUMNS = "run_id, stage, feed, month, status, rows_in, rows_out, size_bytes, duration_ms"
 
-_SCHEMA = """
-CREATE SCHEMA IF NOT EXISTS ops;
-CREATE SEQUENCE IF NOT EXISTS ops.stage_metrics_seq;
-CREATE TABLE IF NOT EXISTS ops.stage_metrics (
-    id BIGINT PRIMARY KEY DEFAULT nextval('ops.stage_metrics_seq'),
-    run_id VARCHAR NOT NULL,
-    stage VARCHAR NOT NULL,
-    feed VARCHAR NOT NULL,
-    month VARCHAR NOT NULL,
-    status VARCHAR NOT NULL,
-    rows_in BIGINT,
-    rows_out BIGINT,
-    size_bytes BIGINT,
-    duration_ms BIGINT NOT NULL,
-    recorded_at TIMESTAMPTZ NOT NULL DEFAULT current_timestamp
-);
-"""
-
 
 class StageMetrics:
     def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
         self._conn = conn
-        self._conn.execute(_SCHEMA)
 
     def record(self, m: StageMetric) -> None:
         self._conn.execute(

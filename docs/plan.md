@@ -61,6 +61,10 @@ Idempotency:
 - Download to a temp path, then atomic rename. No partial files.
 - Load = `DELETE WHERE feed=? AND month=?` + `INSERT` in one transaction. Rerunning any month gives the same result.
 
+## Warehouse migrations
+
+`db.connect(path)` opens `warehouse.duckdb` and applies pending steps from `db.MIGRATIONS` (append-only list; version N = item N). Each step runs in its own transaction with its row in `ops.schema_migrations`, so a failed step leaves the previous version. Never edit a released step; add a new one. Modules assume the schema exists and never create tables themselves.
+
 ## Schema contracts
 
 `contracts/<feed>.yaml`: column → type, required/optional, known aliases (e.g. `Airport_fee` → `airport_fee`).
@@ -83,6 +87,7 @@ Marts use `is_valid` rows only. `dq_summary` counts each flag per feed per month
 
 - Logs: `structlog` JSON to stdout + `logs/run_<id>.jsonl`. Every line has `run_id`, `feed`, `month`, `stage`, `duration_ms`.
 - `ops.runs`: run_id, command, start/end, status, git SHA.
+- `configure_logging(run_id, log_dir)` sends every structlog event (with `run_id`, `level`, UTC `timestamp`) to `logs/run_<id>.jsonl` and readable to stderr.
 - Every `ops.stage_metrics` row is also logged as a `stage.done` structlog event (level `error` if failed). Written in one call, so they cannot drift apart.
 - `ops.stage_metrics`: run_id, feed, month, stage, rows_in, rows_out, size_bytes, duration_ms, status, recorded_at. One row per step call, including skips (ingest statuses: `unpublished`, `skipped`, `downloaded`, `failed`).
 - `ops.freshness`: latest loaded month per feed vs latest available upstream.

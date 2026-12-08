@@ -1,0 +1,84 @@
+"""Warehouse connection + versioned schema migrations.
+
+MIGRATIONS is append-only: never edit a released step, add a new one. Version N is
+MIGRATIONS[N-1]. Each step runs in its own transaction with its version row, so a
+failed step leaves the DB at the previous version.
+"""
+
+import duckdb
+
+MIGRATIONS: list[str] = [
+    # 1: ledger + stage metrics
+    """
+    CREATE SCHEMA IF NOT EXISTS ops;
+    CREATE TABLE ops.ledger (
+        feed VARCHAR NOT NULL,
+        month VARCHAR NOT NULL,
+        status VARCHAR NOT NULL,
+        source_url VARCHAR NOT NULL,
+        etag VARCHAR,
+        run_id VARCHAR NOT NULL,
+        sha256 VARCHAR,
+        row_count BIGINT,
+        error VARCHAR,
+        note VARCHAR,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (feed, month)
+    );
+    CREATE SEQUENCE ops.stage_metrics_seq;
+    CREATE TABLE ops.stage_metrics (
+        id BIGINT PRIMARY KEY DEFAULT nextval('ops.stage_metrics_seq'),
+        run_id VARCHAR NOT NULL,
+        stage VARCHAR NOT NULL,
+        feed VARCHAR NOT NULL,
+        month VARCHAR NOT NULL,
+        status VARCHAR NOT NULL,
+        rows_in BIGINT,
+        rows_out BIGINT,
+        size_bytes BIGINT,
+        duration_ms BIGINT NOT NULL,
+        recorded_at TIMESTAMPTZ NOT NULL DEFAULT current_timestamp
+    );
+    """,
+]
+
+_BOOKKEEPING = """
+CREATE SCHEMA IF NOT EXISTS ops;
+CREATE TABLE IF NOT EXISTS ops.schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT current_timestamp
+);
+"""
+
+
+def connect(path: str) -> duckdb.DuckDBPyConnection:
+    """Open the warehouse and bring its schema up to date."""
+    conn = duckdb.connect(path)
+    migrate(conn)
+    return conn
+
+
+def schema_version(conn: duckdb.DuckDBPyConnection) -> int:
+    row = conn.execute("SELECT coalesce(max(version), 0) FROM ops.schema_migrations").fetchone()
+    return int(row[0]) if row else 0
+
+
+def migrate(conn: duckdb.DuckDBPyConnection, migrations: list[str] | None = None) -> list[int]:
+    """Apply pending migrations in order. Returns versions applied (empty if up to date)."""
+    steps = MIGRATIONS if migrations is None else migrations
+    conn.execute(_BOOKKEEPING)
+    current = schema_version(conn)
+    applied: list[int] = []
+    for version, sql in enumerate(steps, start=1):
+        if version <= current:
+            continue
+        conn.begin()
+        try:
+            conn.execute(sql)
+            conn.execute("INSERT INTO ops.schema_migrations (version) VALUES (?)", [version])
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        applied.append(version)
+    return applied

@@ -49,29 +49,10 @@ class LedgerEntry:
 
 _COLUMNS = "feed, month, status, source_url, etag, run_id, sha256, row_count, error, note, attempts"
 
-_SCHEMA = """
-CREATE SCHEMA IF NOT EXISTS ops;
-CREATE TABLE IF NOT EXISTS ops.ledger (
-    feed VARCHAR NOT NULL,
-    month VARCHAR NOT NULL,
-    status VARCHAR NOT NULL,
-    source_url VARCHAR NOT NULL,
-    etag VARCHAR,
-    run_id VARCHAR NOT NULL,
-    sha256 VARCHAR,
-    row_count BIGINT,
-    error VARCHAR,
-    note VARCHAR,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (feed, month)
-);
-"""
-
 
 class Ledger:
     def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
         self._conn = conn
-        self._conn.execute(_SCHEMA)
 
     def needs_work(self, feed: str, month: str, remote: RemoteMeta) -> bool:
         entry = self.get(feed, month)

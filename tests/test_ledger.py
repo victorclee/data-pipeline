@@ -1,8 +1,8 @@
 from collections.abc import Iterator
 
-import duckdb
 import pytest
 
+from tlc_weather import db
 from tlc_weather.ledger import IllegalTransition, Ledger, RemoteMeta, Status
 
 FEED = "yellow"
@@ -12,7 +12,7 @@ REMOTE = RemoteMeta(url="https://example.test/yellow_2024-01.parquet", etag="v1"
 
 @pytest.fixture
 def ledger() -> Iterator[Ledger]:
-    conn = duckdb.connect(":memory:")
+    conn = db.connect(":memory:")
     yield Ledger(conn)
     conn.close()
 

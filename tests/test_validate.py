@@ -6,6 +6,7 @@ import duckdb
 import pytest
 from structlog.testing import capture_logs
 
+from tlc_weather import db
 from tlc_weather.contracts import ColumnSpec, Contract, check_schema, load_contract
 from tlc_weather.ingest import raw_path
 from tlc_weather.ledger import Ledger, RemoteMeta, Status
@@ -85,7 +86,7 @@ class Env:
 
 @pytest.fixture
 def env(tmp_path: Path) -> Iterator[Env]:
-    conn = duckdb.connect(":memory:")
+    conn = db.connect(":memory:")
     yield Env(conn, Ledger(conn), StageMetrics(conn), tmp_path / "raw")
     conn.close()
 

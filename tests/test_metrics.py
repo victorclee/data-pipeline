@@ -1,15 +1,15 @@
 from collections.abc import Iterator
 
-import duckdb
 import pytest
 from structlog.testing import capture_logs
 
+from tlc_weather import db
 from tlc_weather.metrics import StageMetric, StageMetrics
 
 
 @pytest.fixture
 def metrics() -> Iterator[StageMetrics]:
-    conn = duckdb.connect(":memory:")
+    conn = db.connect(":memory:")
     yield StageMetrics(conn)
     conn.close()
 

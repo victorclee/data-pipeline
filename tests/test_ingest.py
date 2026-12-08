@@ -3,12 +3,12 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-import duckdb
 import httpx
 import pytest
 import respx
 from fsspec.implementations.local import LocalFileSystem
 
+from tlc_weather import db
 from tlc_weather.ingest import ingest_month
 from tlc_weather.ledger import Ledger, Status
 from tlc_weather.metrics import StageMetrics
@@ -45,7 +45,7 @@ class Env:
 
 @pytest.fixture
 def env(tmp_path: Path) -> Iterator[Env]:
-    conn = duckdb.connect(":memory:")
+    conn = db.connect(":memory:")
     with respx.mock(assert_all_called=False) as router:
         yield Env(
             TlcSource("yellow", httpx.Client(), base_url=BASE),
