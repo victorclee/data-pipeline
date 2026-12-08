@@ -62,6 +62,27 @@ def test_non_utc_fails() -> None:
     assert check_weather(d, MONTH)[0] == ["timezone: expected GMT, got America/New_York"]
 
 
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("hourly",), [1, 2]),
+        (("hourly", "time"), None),
+        (("hourly", "rain"), "lots"),
+        (("hourly_units",), ["mm"]),
+    ],
+)
+def test_wrong_json_types_are_errors_not_crashes(path: tuple[str, ...], value: Any) -> None:
+    d = doc()
+    target = d
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+
+    errors, _ = check_weather(d, MONTH)
+
+    assert errors
+
+
 def test_nulls_are_a_note_not_an_error() -> None:
     d = doc()
     d["hourly"]["temperature_2m"][0] = None
@@ -225,6 +246,19 @@ def test_load_with_file_gone_fails_not_crashes(env: Env) -> None:
     env.downloaded(doc())
     env.validate()
     env.path.unlink()
+
+    assert env.load() is Status.FAILED
+    error = env.entry_error()
+    assert error is not None and error.startswith("load failed:")
+
+
+@pytest.mark.parametrize(("var", "value"), [("rain", []), ("time", [None] * HOURS)])
+def test_file_changed_after_validate_fails_not_crashes(env: Env, var: str, value: Any) -> None:
+    env.downloaded(doc())
+    env.validate()
+    bad = doc()
+    bad["hourly"][var] = value  # rewritten between validate and load
+    env.path.write_text(json.dumps(bad))
 
     assert env.load() is Status.FAILED
     error = env.entry_error()

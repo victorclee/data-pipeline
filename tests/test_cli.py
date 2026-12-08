@@ -12,6 +12,7 @@ import respx
 from conftest import weather_doc, yellow_parquet
 from typer.testing import CliRunner
 
+from tlc_weather import core, db
 from tlc_weather.cli import app
 from tlc_weather.logconfig import reset_logging
 from tlc_weather.tlc_source import TlcSource
@@ -81,6 +82,9 @@ def test_run_end_to_end_exit_0(tmp_path: Path, http: respx.MockRouter) -> None:
     assert _line(result.output, "yellow", "2024-01", "loaded")
     assert _q(tmp_path, "SELECT status, git_sha IS NOT NULL FROM ops.runs") == [("ok", True)]
     assert _q(tmp_path, "SELECT sum(rides) FROM marts.rides_weather_hourly") == [(5,)]
+    assert _q(
+        tmp_path, "SELECT feed, month, status FROM ops.stage_metrics WHERE stage = 'transform'"
+    ) == [("dbt", "2024-01", "ok")]
     [log_file] = (tmp_path / "logs").glob("run_*.jsonl")
     events = [json.loads(line)["event"] for line in log_file.read_text().splitlines()]
     assert "stage.done" in events and "transform.done" in events
@@ -106,6 +110,43 @@ def test_failed_unit_exits_1_and_marks_run_failed(tmp_path: Path, http: respx.Mo
     assert _line(result.output, "yellow", "2024-01", "failed")
     [(status, error)] = _q(tmp_path, "SELECT status, error FROM ops.runs")
     assert status == "failed" and "yellow 2024-01" in str(error)
+
+
+def test_transform_crash_marks_run_error(
+    tmp_path: Path, http: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _publish_all(http, tmp_path)
+
+    def crash(*args: object, **kwargs: object) -> bool:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(core, "transform", crash)
+
+    runner.invoke(app, _args(tmp_path, "--month", "2024-01"))
+
+    assert _q(tmp_path, "SELECT status, error FROM ops.runs") == [("error", "KeyboardInterrupt: ")]
+    assert _q(tmp_path, "SELECT status FROM ops.stage_metrics WHERE stage = 'transform'") == [
+        ("error",)
+    ]
+
+
+def test_crash_with_locked_warehouse_keeps_original_exception(
+    tmp_path: Path, http: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _publish_all(http, tmp_path)
+
+    def crash(*args: object, **kwargs: object) -> bool:
+        def locked(*a: object, **k: object) -> None:
+            raise duckdb.IOException("Could not set lock")
+
+        monkeypatch.setattr(db, "connect", locked)  # warehouse grabbed by another process
+        raise RuntimeError("dbt blew up")
+
+    monkeypatch.setattr(core, "transform", crash)
+
+    result = runner.invoke(app, _args(tmp_path, "--month", "2024-01"))
+
+    assert isinstance(result.exception, RuntimeError)  # not the lock's IOException
 
 
 def test_bad_month_is_usage_error(tmp_path: Path) -> None:

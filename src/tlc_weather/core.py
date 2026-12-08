@@ -8,6 +8,7 @@ reported, the others still run.
 import logging
 import os
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
@@ -19,12 +20,13 @@ import structlog
 from dbt.cli.main import dbtRunner
 from fsspec import AbstractFileSystem
 
+from tlc_weather import db
 from tlc_weather import weather as wx
 from tlc_weather.contracts import Contract
 from tlc_weather.ingest import ingest_month
 from tlc_weather.ledger import Ledger, Status
 from tlc_weather.load import load_month, raw_table
-from tlc_weather.metrics import StageMetrics
+from tlc_weather.metrics import StageMetric, StageMetrics
 from tlc_weather.runs import Run, recent_runs
 from tlc_weather.sources import Source
 from tlc_weather.validate import validate_month
@@ -144,6 +146,37 @@ def transform(warehouse: Path, project_dir: Path, work_dir: Path) -> bool:
         logging.INFO if result.success else logging.ERROR, "transform.done", success=result.success
     )
     return bool(result.success)
+
+
+def run_transform(
+    warehouse: Path, project_dir: Path, work_dir: Path, *, run_id: str, month: str
+) -> bool:
+    """transform() plus its ops.stage_metrics row (feed `dbt`), written once dbt is done
+    with the warehouse. Records `error` and re-raises if transform raises. If the row can't
+    be written (warehouse locked by another process) it is logged and the result stands."""
+    started = time.monotonic()
+    label = "error"
+    try:
+        ok = transform(warehouse, project_dir, work_dir)
+        label = "ok" if ok else "failed"
+        return ok
+    finally:
+        metric = StageMetric(
+            run_id=run_id,
+            stage="transform",
+            feed="dbt",
+            month=month,
+            status=label,
+            duration_ms=int((time.monotonic() - started) * 1000),
+        )
+        try:  # best effort: never replace dbt's result with a metric-write error
+            conn = db.connect(str(warehouse))
+            try:
+                StageMetrics(conn).record(metric)
+            finally:
+                conn.close()
+        except duckdb.Error as exc:
+            log.error("transform.metric_not_written", error=str(exc), status=label)
 
 
 @dataclass(frozen=True)

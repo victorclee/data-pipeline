@@ -16,6 +16,14 @@ from tlc_weather.ledger import RemoteMeta
 _CHUNK = 1 << 20
 
 
+class SizeMismatch(Exception):
+    """Downloaded byte count differs from what HEAD announced: upstream changed mid-run."""
+
+    def __init__(self, expected: int, got: int) -> None:
+        super().__init__(f"expected {expected} bytes, got {got}")
+        self.got = got
+
+
 class Source(Protocol):
     feed: str
 
@@ -27,7 +35,9 @@ class Source(Protocol):
         """Upstream identity of the month, or None if not published yet."""
         ...
 
-    def fetch(self, month: str, dest: str, fs: AbstractFileSystem) -> str:
+    def fetch(
+        self, month: str, dest: str, fs: AbstractFileSystem, expected_size: int | None = None
+    ) -> str:
         """Download the month to dest atomically. Returns sha256 of the bytes written."""
         ...
 
@@ -41,13 +51,16 @@ def atomic_download(
     url: str,
     dest: str,
     fs: AbstractFileSystem,
+    expected_size: int | None = None,
 ) -> str:
     """Stream url to dest via dest.tmp + rename. Returns sha256.
 
-    On any failure the temp file is removed and an existing dest is untouched.
+    On any failure (including SizeMismatch against expected_size) the temp file is removed
+    and an existing dest is untouched.
     """
     tmp = f"{dest}.tmp"
     digest = hashlib.sha256()
+    written = 0
     fs.makedirs(posixpath.dirname(dest), exist_ok=True)
     try:
         with http.stream("GET", url) as resp:
@@ -55,7 +68,9 @@ def atomic_download(
             with fs.open(tmp, "wb") as out:
                 for chunk in resp.iter_bytes(_CHUNK):
                     digest.update(chunk)
-                    out.write(chunk)
+                    written += out.write(chunk)
+        if expected_size is not None and written != expected_size:
+            raise SizeMismatch(expected_size, written)
         fs.mv(tmp, dest)
     except BaseException:
         if fs.exists(tmp):

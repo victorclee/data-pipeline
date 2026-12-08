@@ -18,14 +18,12 @@ __pycache__/
 dist/
 
 # dbt
-dbt/target/
-dbt/dbt_packages/
-dbt/logs/
+transform/target/
+transform/dbt_packages/
+transform/logs/
+transform/.user.yml
 
 # OS / editor
 .DS_Store
 .idea/
 .vscode/
-
-# dbt
-transform/.user.yml

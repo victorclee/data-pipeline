@@ -30,6 +30,16 @@ def _seed_raw(conn: duckdb.DuckDBPyConnection) -> None:
             ('2024-11-03 06:00', 20.0, 2.0, 2.0, 0.0, 7.0, 63, '2024-11', 'r')
         """
     )
+    # Rest of local January (to Feb 1 05 UTC), so the every-hour test sees a full month.
+    conn.execute(
+        """
+        INSERT INTO raw.weather_hourly
+            (observed_at_utc, temperature_2m, precipitation, rain, snowfall,
+             wind_speed_10m, weather_code, month, _run_id)
+        SELECT t, 5.0, 0.0, 0.0, 0.0, 10.0, 1, '2024-01', 'r'
+        FROM range(TIMESTAMP '2024-01-01 08:00', TIMESTAMP '2024-02-01 05:00', INTERVAL 1 HOUR) g(t)
+        """
+    )
     # Trips in naive NYC local time (as TLC publishes them).
     conn.execute(
         """
@@ -63,7 +73,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> Iterator[duckdb.DuckDBPyC
 def test_weather_converted_to_local_hours(built: duckdb.DuckDBPyConnection) -> None:
     rows = built.execute(
         "SELECT hour_local, temperature_c FROM staging.stg_weather_hourly "
-        "WHERE hour_local BETWEEN '2024-01-01' AND '2024-02-01' ORDER BY 1"
+        "WHERE hour_local BETWEEN '2024-01-01' AND '2024-01-01 02:00' ORDER BY 1"
     ).fetchall()
 
     assert rows == [
@@ -87,7 +97,7 @@ def test_mart_one_row_per_weather_hour_with_ride_stats(
 ) -> None:
     rows = built.execute(
         "SELECT hour_local, rides, avg_fare, tip_pct_card, avg_duration_min, temperature_c "
-        "FROM marts.rides_weather_hourly WHERE hour_local < '2024-02-01' ORDER BY 1"
+        "FROM marts.rides_weather_hourly WHERE hour_local < '2024-01-01 03:00' ORDER BY 1"
     ).fetchall()
 
     assert rows == [
@@ -119,3 +129,14 @@ def test_mart_skips_months_without_trips(built: duckdb.DuckDBPyConnection) -> No
     ).fetchall()
 
     assert months == [("2024-01",)]  # not 2023-12 (UTC edge) nor 2024-11 (no trips)
+
+
+def test_build_fails_when_a_trip_month_misses_weather_hours(tmp_path: Path) -> None:
+    """E.g. M+1 weather not published yet: M's last local hours (in M+1's UTC file) are gone."""
+    path = tmp_path / "warehouse.duckdb"
+    conn = db.connect(str(path))
+    _seed_raw(conn)
+    conn.execute("DELETE FROM raw.weather_hourly WHERE observed_at_utc >= '2024-02-01'")
+    conn.close()
+
+    assert not core.transform(path, PROJECT, tmp_path / "dbt")
