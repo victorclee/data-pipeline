@@ -19,6 +19,10 @@ _CHUNK = 1 << 20
 class SizeMismatch(Exception):
     """Downloaded byte count differs from what HEAD announced: upstream changed mid-run."""
 
+    def __init__(self, expected: int, got: int) -> None:
+        super().__init__(f"expected {expected} bytes, got {got}")
+        self.got = got
+
 
 class Source(Protocol):
     feed: str
@@ -66,7 +70,7 @@ def atomic_download(
                     digest.update(chunk)
                     written += out.write(chunk)
         if expected_size is not None and written != expected_size:
-            raise SizeMismatch(f"expected {expected_size} bytes, got {written}")
+            raise SizeMismatch(expected_size, written)
         fs.mv(tmp, dest)
     except BaseException:
         if fs.exists(tmp):

@@ -59,9 +59,10 @@ Rerun rules:
 
 Idempotency:
 - Download to a temp path, then atomic rename. No partial files.
-- Downloaded size must equal the HEAD `Content-Length`; a mismatch means the file changed upstream mid-run, so the month fails and retries next run. The check runs before the rename, so a previous good file is kept.
+- Downloaded size must equal the HEAD `Content-Length`; a mismatch means the file changed upstream mid-run, so the month fails and retries next run. The check runs before the rename, so a previous good file is kept. Accepted risk: it compares decoded bytes with HEAD's on-the-wire size, so a gzip-encoded response would always mismatch; the TLC CDN serves parquet uncompressed even when asked for gzip.
 - A crash after `downloaded` (before `loaded`) re-downloads on the next run: correct, just wasteful.
 - Any network/IO error after the ledger row is registered marks it `failed` with the error and counts the attempt, never leaves it silently `pending`.
+- Weather load re-runs `check_weather` before inserting (the file may have changed since validate), so other errors there are bugs and crash.
 - Load transactions roll back on any error, not only DuckDB ones, so one bad month never leaves the shared connection stuck in an open transaction.
 - The ledger shows the latest attempt, not what is in raw: if v1 is loaded and the v2 download fails, the ledger says `failed` / etag v2 while raw still holds v1.
 - Load = `DELETE WHERE month=?` + `INSERT` + ledger `loaded` in one transaction (one `raw.<feed>_trips` table per feed). Rerunning any month gives the same result; a failed insert leaves the previous load intact.
@@ -109,10 +110,10 @@ Marts use `is_valid` rows only. `dq_summary` counts each flag per feed per month
 ## Observability
 
 - Logs: `structlog` to stderr (readable) + `logs/run_<id>.jsonl` (JSON). Every line has `run_id`, `level`, `timestamp`; `stage.done` lines also carry `feed`, `month`, `stage`, `duration_ms` and row/byte counts.
-- `ops.runs`: run_id, command, status, git SHA, error, started_at, finished_at. Only a killed process (no Python exception) stays `running`.
+- `ops.runs`: run_id, command, status, git SHA, error, started_at, finished_at. A run stays `running` only if the process was killed, or another process holds the warehouse lock when it ends (logged as `run.not_finished`; the original exception still propagates).
 - `configure_logging(run_id, log_dir)` sends every structlog event (with `run_id`, `level`, UTC `timestamp`) to `logs/run_<id>.jsonl` and readable to stderr.
 - Every `ops.stage_metrics` row is also logged as a `stage.done` structlog event (level `error` if failed). Written in one call, so they cannot drift apart.
-- `ops.stage_metrics`: run_id, feed, month, stage, rows_in, rows_out, size_bytes, duration_ms, status, recorded_at. One row per step call, including skips (ingest statuses: `unpublished`, `skipped`, `downloaded`, `failed`). `dbt build` writes one `transform` row (feed `dbt`, status `ok` / `failed` / `error`) after dbt releases the warehouse.
+- `ops.stage_metrics`: run_id, feed, month, stage, rows_in, rows_out, size_bytes, duration_ms, status, recorded_at. One row per step call, including skips (ingest statuses: `unpublished`, `skipped`, `downloaded`, `failed`). `dbt build` writes one `transform` row (feed `dbt`, status `ok` / `failed` / `error`) after dbt releases the warehouse. Best effort: if the warehouse is locked it logs `transform.metric_not_written` and dbt's result stands.
 - Freshness: `pipeline status` shows the latest loaded month per feed (a query, not a stored view). Comparing against latest available upstream needs network, so it lives in the slice 4 scheduled Action.
 - `pipeline status`: ledger summary, recent runs, failures, lag.
 

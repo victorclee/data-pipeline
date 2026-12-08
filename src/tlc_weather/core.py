@@ -152,7 +152,8 @@ def run_transform(
     warehouse: Path, project_dir: Path, work_dir: Path, *, run_id: str, month: str
 ) -> bool:
     """transform() plus its ops.stage_metrics row (feed `dbt`), written once dbt is done
-    with the warehouse. Records `error` and re-raises if transform raises."""
+    with the warehouse. Records `error` and re-raises if transform raises. If the row can't
+    be written (warehouse locked by another process) it is logged and the result stands."""
     started = time.monotonic()
     label = "error"
     try:
@@ -160,20 +161,22 @@ def run_transform(
         label = "ok" if ok else "failed"
         return ok
     finally:
-        conn = db.connect(str(warehouse))
-        try:
-            StageMetrics(conn).record(
-                StageMetric(
-                    run_id=run_id,
-                    stage="transform",
-                    feed="dbt",
-                    month=month,
-                    status=label,
-                    duration_ms=int((time.monotonic() - started) * 1000),
-                )
-            )
-        finally:
-            conn.close()
+        metric = StageMetric(
+            run_id=run_id,
+            stage="transform",
+            feed="dbt",
+            month=month,
+            status=label,
+            duration_ms=int((time.monotonic() - started) * 1000),
+        )
+        try:  # best effort: never replace dbt's result with a metric-write error
+            conn = db.connect(str(warehouse))
+            try:
+                StageMetrics(conn).record(metric)
+            finally:
+                conn.close()
+        except duckdb.Error as exc:
+            log.error("transform.metric_not_written", error=str(exc), status=label)
 
 
 @dataclass(frozen=True)

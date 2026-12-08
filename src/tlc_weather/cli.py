@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 from typing import Annotated
 
+import duckdb
 import httpx
 import structlog
 import typer
@@ -68,7 +69,10 @@ def run(
             warehouse, project_dir / "transform", log_dir / "dbt", run_id=run_id, month=month
         )
     except BaseException as exc:
-        _finish(warehouse, run_id, "error", f"{type(exc).__name__}: {exc}")
+        try:
+            _finish(warehouse, run_id, "error", f"{type(exc).__name__}: {exc}")
+        except duckdb.Error as db_exc:  # keep the original exception, not the lock error
+            log.error("run.not_finished", error=str(db_exc))
         raise
 
     problems = [f"{r.feed} {r.month}: {r.error or 'failed'}" for r in results if r.failed]

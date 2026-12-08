@@ -173,6 +173,8 @@ def test_size_differs_from_head_fails(env: Env) -> None:
     entry = env.entry("yellow", MONTH)
     assert entry.error == f"size mismatch vs HEAD: expected 999 bytes, got {len(BODY)}"
     assert not env.dest.exists()
+    [m] = env.metrics_for("r1")
+    assert m.size_bytes == len(BODY)  # what actually arrived
 
 
 def test_size_mismatch_keeps_previous_good_file(env: Env) -> None:

@@ -53,7 +53,7 @@ def _ingest(
         size = int(fs.size(dest))
     except SizeMismatch as exc:
         ledger.fail(feed, month, run_id, f"size mismatch vs HEAD: {exc}")
-        return StageOutcome(Status.FAILED, "failed")
+        return StageOutcome(Status.FAILED, "failed", size_bytes=exc.got)
     except (httpx.HTTPError, OSError) as exc:
         ledger.fail(feed, month, run_id, f"{type(exc).__name__}: {exc}")
         return StageOutcome(Status.FAILED, "failed")

@@ -151,11 +151,15 @@ def _load(
         return StageOutcome(entry.status if entry else None, "skipped")
     path = _path(raw_root, month)
     try:
-        rows = _rows(_read(path), month, path, run_id)
-    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
-        # validate passed, so this means the file changed underneath us
+        doc = _read(path)
+    except (OSError, ValueError) as exc:
         ledger.fail(FEED, month, run_id, f"load failed: {exc!r}")
         return StageOutcome(Status.FAILED, "failed")
+    errors, _ = check_weather(doc, month)  # the file may have changed since validate
+    if errors:
+        ledger.fail(FEED, month, run_id, "load failed: file changed: " + "; ".join(errors))
+        return StageOutcome(Status.FAILED, "failed")
+    rows = _rows(doc, month, path, run_id)
     conn.begin()
     try:
         conn.execute(f"DELETE FROM {RAW_TABLE} WHERE month = ?", [month])

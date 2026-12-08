@@ -252,11 +252,12 @@ def test_load_with_file_gone_fails_not_crashes(env: Env) -> None:
     assert error is not None and error.startswith("load failed:")
 
 
-def test_file_changed_after_validate_fails_not_crashes(env: Env) -> None:
+@pytest.mark.parametrize(("var", "value"), [("rain", []), ("time", [None] * HOURS)])
+def test_file_changed_after_validate_fails_not_crashes(env: Env, var: str, value: Any) -> None:
     env.downloaded(doc())
     env.validate()
     bad = doc()
-    bad["hourly"]["rain"] = []  # rewritten between validate and load
+    bad["hourly"][var] = value  # rewritten between validate and load
     env.path.write_text(json.dumps(bad))
 
     assert env.load() is Status.FAILED
