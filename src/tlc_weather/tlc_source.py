@@ -36,5 +36,7 @@ class TlcSource:
         length = resp.headers.get("Content-Length")
         return RemoteMeta(url, resp.headers.get("ETag"), int(length) if length else None)
 
-    def fetch(self, month: str, dest: str, fs: AbstractFileSystem) -> str:
-        return atomic_download(self._http, self.url(month), dest, fs)
+    def fetch(
+        self, month: str, dest: str, fs: AbstractFileSystem, expected_size: int | None = None
+    ) -> str:
+        return atomic_download(self._http, self.url(month), dest, fs, expected_size)

@@ -50,33 +50,31 @@ def run(
     conn = db.connect(str(warehouse))
     start_run(conn, run_id, f"run --month {month}", git_sha(project_dir))
     try:
-        with httpx.Client(timeout=120, follow_redirects=True) as http:
-            results = core.run_month(
-                conn,
-                month,
-                run_id,
-                raw_root=str(data_dir / "raw"),
-                contract=load_contract(project_dir / "contracts" / "yellow.yaml"),
-                tlc=TlcSource("yellow", http),
-                weather=OpenMeteoSource(http),
-                fs=LocalFileSystem(),
-            )
+        try:
+            with httpx.Client(timeout=120, follow_redirects=True) as http:
+                results = core.run_month(
+                    conn,
+                    month,
+                    run_id,
+                    raw_root=str(data_dir / "raw"),
+                    contract=load_contract(project_dir / "contracts" / "yellow.yaml"),
+                    tlc=TlcSource("yellow", http),
+                    weather=OpenMeteoSource(http),
+                    fs=LocalFileSystem(),
+                )
+        finally:
+            conn.close()  # dbt opens the warehouse itself
+        transformed = skip_transform or core.run_transform(
+            warehouse, project_dir / "transform", log_dir / "dbt", run_id=run_id, month=month
+        )
     except BaseException as exc:
-        finish_run(conn, run_id, "error", f"{type(exc).__name__}: {exc}")
-        conn.close()
+        _finish(warehouse, run_id, "error", f"{type(exc).__name__}: {exc}")
         raise
-    conn.close()  # dbt opens the warehouse itself
-
-    transformed = skip_transform or core.transform(
-        warehouse, project_dir / "transform", log_dir / "dbt"
-    )
 
     problems = [f"{r.feed} {r.month}: {r.error or 'failed'}" for r in results if r.failed]
     if not transformed:
         problems.append("dbt build failed")
-    conn = db.connect(str(warehouse))
-    finish_run(conn, run_id, "failed" if problems else "ok", "; ".join(problems) or None)
-    conn.close()
+    _finish(warehouse, run_id, "failed" if problems else "ok", "; ".join(problems) or None)
 
     for r in results:
         state = r.error or (r.status.value if r.status else "not published")
@@ -86,6 +84,14 @@ def run(
     typer.echo(f"run {run_id}: {'FAILED' if problems else 'ok'}  (log: {log_path})")
     log.log(logging.ERROR if problems else logging.INFO, "run.done", problems=problems)
     raise typer.Exit(1 if problems else 0)
+
+
+def _finish(warehouse: Path, run_id: str, status: str, error: str | None) -> None:
+    conn = db.connect(str(warehouse))
+    try:
+        finish_run(conn, run_id, status, error)
+    finally:
+        conn.close()
 
 
 @app.command()

@@ -171,4 +171,33 @@ def test_size_differs_from_head_fails(env: Env) -> None:
     assert env.run() is Status.FAILED
 
     entry = env.entry("yellow", MONTH)
-    assert entry.error == f"size mismatch: HEAD said 999 bytes, got {len(BODY)}"
+    assert entry.error == f"size mismatch vs HEAD: expected 999 bytes, got {len(BODY)}"
+    assert not env.dest.exists()
+
+
+def test_size_mismatch_keeps_previous_good_file(env: Env) -> None:
+    _publish(env, etag='"v1"', body=b"old")
+    env.run("r1")
+    _mark_loaded(env)
+    url = env.source.url(MONTH)
+    env.http.head(url).respond(200, headers={"ETag": '"v2"', "Content-Length": "999"})
+    env.http.get(url).respond(200, content=b"new")
+
+    assert env.run("r2") is Status.FAILED
+
+    assert env.dest.read_bytes() == b"old"
+
+
+def test_error_after_register_is_recorded(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An IO error after the ledger row exists must not leave it pending with no trace."""
+    _publish(env)
+
+    def vanished(*args: object, **kwargs: object) -> str:
+        return "sha-of-a-file-that-is-gone"  # e.g. raw dir cleaned between write and stat
+
+    monkeypatch.setattr(env.source, "fetch", vanished)
+
+    assert env.run() is Status.FAILED
+    entry = env.entry("yellow", MONTH)
+    assert (entry.status, entry.attempts) == (Status.FAILED, 1)
+    assert entry.error is not None and entry.error.startswith("FileNotFoundError")
