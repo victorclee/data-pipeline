@@ -28,6 +28,7 @@ Portfolio / learning project. How the pipeline is built is the point: idempotent
 | 14 | Alerts | Exit codes + scheduled GitHub Action (latest month only). `notify()` seam for webhook / Dagster later |
 | 15 | Testing | Unit + integration (real DuckDB, tiny fixtures, faked HTTP) + dbt tests. TDD |
 | 16 | Build order | Thin vertical slices, one branch + PR each |
+| 17 | Dashboard | Evidence.dev static site on GitHub Pages, built from mart aggregates only. See "Dashboard" below |
 
 ## Layout
 
@@ -38,7 +39,7 @@ data/                                   # gitignored
 warehouse.duckdb                        # gitignored
   raw.*       loaded as-is + _source_file, _loaded_at, _run_id
   staging.*   dbt: renamed, typed, yellow+green conformed, DQ flags
-  marts.*     dbt: rides_weather_hourly, rides_weather_daily, dq_summary
+  marts.*     dbt: rides_weather_hourly, rides_weather_daily, dq_summary, freshness (slice 5)
   ops.*       ledger, runs, stage_metrics, schema_migrations
 logs/run_<id>.jsonl                     # gitignored
 contracts/yellow.yaml, contracts/green.yaml
@@ -114,7 +115,7 @@ Marts use `is_valid` rows only. `dq_summary` counts each flag per feed per month
 - `configure_logging(run_id, log_dir)` sends every structlog event (with `run_id`, `level`, UTC `timestamp`) to `logs/run_<id>.jsonl` and readable to stderr.
 - Every `ops.stage_metrics` row is also logged as a `stage.done` structlog event (level `error` if failed). Written in one call, so they cannot drift apart.
 - `ops.stage_metrics`: run_id, feed, month, stage, rows_in, rows_out, size_bytes, duration_ms, status, recorded_at. One row per step call, including skips (ingest statuses: `unpublished`, `skipped`, `downloaded`, `failed`). `dbt build` writes one `transform` row (feed `dbt`, status `ok` / `failed` / `error`) after dbt releases the warehouse. Best effort: if the warehouse is locked it logs `transform.metric_not_written` and dbt's result stands.
-- Freshness: `pipeline status` shows the latest loaded month per feed (a query, not a stored view). Comparing against latest available upstream needs network, so it lives in the slice 4 scheduled Action.
+- Freshness: `pipeline status` shows the latest loaded month per feed (a query, not a stored view). Slice 5 adds `marts.freshness`, a redacted view of the same for the public dashboard. Comparing against latest available upstream needs network, so it lives in the slice 4 scheduled Action.
 - `pipeline status`: ledger summary, recent runs, failures, lag.
 
 ## Alerts
@@ -130,7 +131,7 @@ Scheduled GitHub Action runs the latest month only (small); full backfill stays 
 - Unit (`pytest`): ledger transitions, contract parsing, alias/cast rules, month discovery, exit-code logic. No network.
 - Integration: real DuckDB in `tmp_path` via the `fsspec` seam. Tiny Parquet fixtures (~20 rows) per drift case and per bad-row rule. HTTP faked (`respx`). Run-twice tests prove idempotency.
 - dbt: schema tests + unit tests for flag logic, on fixtures.
-- PR CI (`.github/workflows/ci.yml`, on PRs and pushes to `main`): `uv sync --locked`, `ruff check`, `ruff format --check`, `mypy`, `pytest`. `tests/test_dbt.py` runs `dbt build` in-process on a tiny fixture warehouse, so CI covers dbt models + tests without a separate step. No network, under 2 minutes.
+- PR CI (`.github/workflows/ci.yml`, on PRs and pushes to `main`): `uv sync --locked`, `ruff check`, `ruff format --check`, `mypy`, `pytest`. `tests/test_dbt.py` runs `dbt build` in-process on a tiny fixture warehouse, so CI covers dbt models + tests without a separate step. No network, under 2 minutes. From slice 5 a second job builds the dashboard (`npm ci`, fixture warehouse, `npm run build:strict`); no network for data.
 - Live smoke: the scheduled latest-month Action.
 
 ## Slices
@@ -141,7 +142,23 @@ Scheduled GitHub Action runs the latest month only (small); full backfill stays 
 | 2 | `slice-2-green-dq` | Green, union + conform, DQ flags, `dq_summary` |
 | 3 | `slice-3-backfill` | Full 2019+ backfill, drift cases, failure / retry / etag-redo paths |
 | 4 | `slice-4-polish` | Daily rollup, zone seed, scheduled Action, README with charts. Pin GitHub Actions to commit SHAs + Dependabot for action updates (before the workflow gains schedules or secrets) |
+| 5 | `slice-5-dashboard` | Evidence.dev site on GitHub Pages over the marts. See "Dashboard" |
 | Later | | Dagster wrapper, quarantine table, webhook notify, FHVHV feed, forecast-accuracy scoring |
+
+## Dashboard
+
+Slice 5, after the backfill and daily rollup exist. Evidence.dev: pages are markdown + SQL, built into a static site, $0 on GitHub Pages.
+
+- Project in `dashboard/`. Its DuckDB source reads **`marts.*` only**: `rides_weather_hourly`, `rides_weather_daily`, `dq_summary`, `freshness`. Raw, staging and `ops.*` stay private; the public site shows aggregates, never row-level trips. Evidence writes every source query result into the static build as downloadable parquet, so anything a source selects is public.
+- `marts.freshness` (dbt view over `ops.ledger` + `ops.runs`): latest loaded month per feed, last run status and finish time. Exposes no `error`, note, path, command or git SHA: error text can hold local paths and usernames.
+- Pages: overview (rides and weather over time), weather effects (rides / fare / tip % / speed vs temperature, rain, snow; rain vs dry same-hour comparison), data quality (`dq_summary` per feed per month), freshness. Every page shows "data as of <build time>", since a static build is frozen until the next deploy.
+- Toolchain: Node is new to the repo. Pin Node and Evidence versions, commit `package-lock.json`, `npm ci` only. Gitignore `dashboard/node_modules/`, `dashboard/.evidence/`, `dashboard/build/` (the build holds extracted data).
+- GitHub Pages serves the site under `/<repo>/`: set Evidence `deployment.basePath`, else assets 404 and the page renders blank. The deploy workflow needs `pages: write` + `id-token: write` on that job only, and SHA-pinned actions like the rest (slice 4).
+- Tests: a fixture script writes the tiny test warehouse (same seed data as `tests/test_dbt.py`, after `dbt build`) to a known path; CI then runs `npm run build:strict` against it, so a broken query or renamed column fails the PR. No network for data (`npm ci` still fetches packages).
+- Open question for the slice-start grilling: where the published build gets its data. CI only holds the latest month, not full history. Options:
+  - (a) Build locally from the full warehouse and deploy the static output to Pages. Freshness is as of that build.
+  - (b) Publish a small mart extract (parquet of aggregates, partitioned by month) as a release asset that the scheduled Action updates and builds from. Updates **replace** month partitions (delete M, write M), never append, so reruns are idempotent; when weather M+1 lands, M is recomputed too (its last 5 local hours come from M+1's file).
+  - Leaning (a) first, (b) if the site should refresh on its own.
 
 ## Design patterns
 
