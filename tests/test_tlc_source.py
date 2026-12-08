@@ -1,0 +1,82 @@
+import hashlib
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+from fsspec.implementations.local import LocalFileSystem
+
+from tlc_weather.ledger import RemoteMeta
+from tlc_weather.tlc_source import TlcSource
+
+BASE = "https://cdn.example/trip-data"
+
+
+@pytest.fixture
+def source() -> TlcSource:
+    return TlcSource("yellow", httpx.Client(), base_url=BASE)
+
+
+def test_url_built_from_feed_and_month(source: TlcSource) -> None:
+    assert source.url("2024-01") == f"{BASE}/yellow_tripdata_2024-01.parquet"
+
+
+@respx.mock
+def test_remote_meta_reads_etag_and_size(source: TlcSource) -> None:
+    url = source.url("2024-01")
+    respx.head(url).respond(200, headers={"ETag": '"abc"', "Content-Length": "1234"})
+
+    assert source.remote_meta("2024-01") == RemoteMeta(url, '"abc"', 1234)
+
+
+@pytest.mark.parametrize("status", [403, 404])
+@respx.mock
+def test_unpublished_month_returns_none(source: TlcSource, status: int) -> None:
+    respx.head(source.url("2099-01")).respond(status)
+
+    assert source.remote_meta("2099-01") is None
+
+
+@respx.mock
+def test_server_error_raises(source: TlcSource) -> None:
+    respx.head(source.url("2024-01")).respond(500)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        source.remote_meta("2024-01")
+
+
+@respx.mock
+def test_fetch_writes_file_and_returns_sha256(source: TlcSource, tmp_path: Path) -> None:
+    body = b"PAR1 fake parquet bytes"
+    respx.get(source.url("2024-01")).respond(200, content=body)
+    dest = str(tmp_path / "raw" / "yellow_2024-01.parquet")
+
+    digest = source.fetch("2024-01", dest, LocalFileSystem())
+
+    assert Path(dest).read_bytes() == body
+    assert digest == hashlib.sha256(body).hexdigest()
+    assert list(Path(dest).parent.iterdir()) == [Path(dest)]  # no temp left
+
+
+@respx.mock
+def test_fetch_failure_leaves_no_file(source: TlcSource, tmp_path: Path) -> None:
+    respx.get(source.url("2024-01")).mock(side_effect=httpx.ReadError("connection dropped"))
+    dest = tmp_path / "yellow_2024-01.parquet"
+
+    with pytest.raises(httpx.ReadError):
+        source.fetch("2024-01", str(dest), LocalFileSystem())
+
+    assert list(tmp_path.iterdir()) == []
+
+
+@respx.mock
+def test_fetch_http_error_keeps_existing_file(source: TlcSource, tmp_path: Path) -> None:
+    dest = tmp_path / "yellow_2024-01.parquet"
+    dest.write_bytes(b"old good copy")
+    respx.get(source.url("2024-01")).respond(500)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        source.fetch("2024-01", str(dest), LocalFileSystem())
+
+    assert dest.read_bytes() == b"old good copy"
+    assert list(tmp_path.iterdir()) == [dest]
