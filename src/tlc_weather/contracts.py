@@ -14,7 +14,9 @@ import yaml
 _FAMILY_PATTERNS: dict[str, re.Pattern[str]] = {
     "int": re.compile(r"^U?(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT)$"),
     "float": re.compile(r"^(FLOAT|DOUBLE|DECIMAL(\(\d+,\s*\d+\))?)$"),
-    "timestamp": re.compile(r"^TIMESTAMP(_S|_MS|_NS| WITH TIME ZONE)?$"),
+    # Naive only: CAST(TIMESTAMPTZ AS TIMESTAMP) uses the session TimeZone, so a tz-aware
+    # file would load different values on different machines. Fail it loudly instead.
+    "timestamp": re.compile(r"^TIMESTAMP(_S|_MS|_NS)?$"),
     "string": re.compile(r"^VARCHAR$"),
 }
 TYPES = frozenset({*_FAMILY_PATTERNS, "number"})

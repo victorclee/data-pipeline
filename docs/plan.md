@@ -18,7 +18,7 @@ Portfolio / learning project. How the pipeline is built is the point: idempotent
 | 4 | TLC feeds | Yellow + green. Feeds are config, so FHVHV later is a one-PR demo |
 | 5 | History | 2019-01 onward (start month in config). Discover available months; TLC lags ~2 months |
 | 6 | Mart | Trip volume + economics (avg fare, tip %, duration, speed), citywide hourly + daily rollup. Zone lookup as a dbt seed (pickup borough dim), no zone-level weather claims. Tip % is card-only |
-| 7 | Weather | Open-Meteo historical archive (ERA5), Central Park (40.78, -73.97), hourly `temperature_2m`, `precipitation`, `rain`, `snowfall`, `wind_speed_10m`, `weather_code`. Fetched per month in UTC (`timezone=GMT`); NYC local time + DST handled in dbt staging. Raw JSON saved before parsing. No ETag: a month is published once month end + 5 days (archive lag) has passed, and a loaded month is final. Validate checks variables, hour count, hourly sequence, units and timezone; nulls become a ledger note. API snaps to the ERA5 grid cell (≈40.81, -74.02), stored as `grid_latitude/longitude` |
+| 7 | Weather | Open-Meteo historical archive (ERA5), Central Park (40.78, -73.97), hourly `temperature_2m`, `precipitation`, `rain`, `snowfall`, `wind_speed_10m`, `weather_code`. Fetched per month in UTC (`timezone=GMT`); NYC local time + DST handled in dbt staging. Raw JSON saved before parsing. No ETag: a month is published once month end + 5 days (archive lag) has passed. A loaded month is not refetched, though recent archive data is preliminary (ERA5T) and Open-Meteo revises it slightly over the following months; a forced refetch is a later option. Validate checks variables, hour count, hourly sequence, units and timezone; nulls become a ledger note. API snaps to the ERA5 grid cell (≈40.81, -74.02), stored as `grid_latitude/longitude` |
 | 8 | Ledger | DuckDB table, one row per (feed, month). See "Ledger" below |
 | 9 | Orchestrator | `typer` CLI first. Dagster later as a thin wrapper over the same core functions |
 | 10 | Storage layout | Medallion. See "Layout" below |
@@ -60,6 +60,9 @@ Rerun rules:
 Idempotency:
 - Download to a temp path, then atomic rename. No partial files.
 - Downloaded size must equal the HEAD `Content-Length`; a mismatch means the file changed upstream mid-run, so the month fails and retries next run.
+- A crash after `downloaded` (before `loaded`) re-downloads on the next run: correct, just wasteful.
+- Load transactions roll back on any error, not only DuckDB ones, so one bad month never leaves the shared connection stuck in an open transaction.
+- The ledger shows the latest attempt, not what is in raw: if v1 is loaded and the v2 download fails, the ledger says `failed` / etag v2 while raw still holds v1.
 - Load = `DELETE WHERE month=?` + `INSERT` + ledger `loaded` in one transaction (one `raw.<feed>_trips` table per feed). Rerunning any month gives the same result; a failed insert leaves the previous load intact.
 
 ## Warehouse migrations
@@ -70,7 +73,7 @@ Idempotency:
 
 `contracts/<feed>.yaml`: column → type, required/optional, known aliases (e.g. `Airport_fee` → `airport_fee`).
 
-Types are families, not exact DuckDB types: `int`, `float`, `number` (int or float), `timestamp`, `string`. TLC drifts physical types across years (e.g. `passenger_count` DOUBLE vs BIGINT). Names match case-insensitively, then aliases. Schema is read from the parquet footer with `hive_partitioning = false` (else the `month=` folder shows up as a column).
+Types are families, not exact DuckDB types: `int`, `float`, `number` (int or float), `timestamp` (naive only: a tz-aware column would be cast using the session TimeZone and load machine-dependent values, so it fails validation), `string`. TLC drifts physical types across years (e.g. `passenger_count` DOUBLE vs BIGINT). Names match case-insensitively, then aliases. Schema is read from the parquet footer with `hive_partitioning = false` (else the `month=` folder shows up as a column).
 
 - Known drift (alias, castable type): normalize + cast, load.
 - Unknown new column: load it into raw's `_extra` JSON column, log a `schema_drift` warning, note it in the ledger. Promote it to a real column via contract + migration.
@@ -86,6 +89,14 @@ Types are families, not exact DuckDB types: `int`, `float`, `number` (int or flo
 - `marts.rides_weather_hourly`: one row per local hour with weather, only for months whose trips are loaded (weather lands ~2 months before TLC; without the filter those hours read as 0 rides). Hours with no rides show `rides = 0`.
 - Month edge: the last 5 local hours of a month (19:00–23:00 EST) come from the next month's UTC weather file, so a run for month M also fetches weather M+1 when published.
 
+## CLI (`pipeline run`, `pipeline status`)
+
+Requirements found in review, to build with the CLI:
+- `run --month M`: validate `YYYY-MM` up front; ingest → validate → load yellow M and weather M **and M+1** (the last 5 local hours of M come from M+1's UTC file); then `dbt build`.
+- Errors during discovery (network down, 5xx on HEAD) are caught per feed/month in `core`, logged, and mark the run failed (exit 1) instead of crashing the run.
+- `status` reports raw row counts per feed/month from the raw tables (the truth) next to ledger state, because the ledger reflects the latest attempt.
+
+## Data quality
 
 Staging adds one boolean per rule plus `is_valid`. Rules are defined once (macro or seed: name, SQL condition, description) so docs and code match.
 

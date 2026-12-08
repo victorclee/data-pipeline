@@ -158,4 +158,7 @@ def _load(
         conn.rollback()
         ledger.fail(FEED, month, run_id, f"load failed: {exc}")
         return StageOutcome(Status.FAILED, "failed", rows_in=len(rows))
+    except BaseException:
+        conn.rollback()  # never leave the txn open: later months reuse this connection
+        raise
     return StageOutcome(Status.LOADED, "loaded", rows_in=len(rows), rows_out=len(rows))

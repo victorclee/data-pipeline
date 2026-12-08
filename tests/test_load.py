@@ -172,3 +172,23 @@ def test_rows_record_source_file(env: Env) -> None:
 
     path = raw_path(str(env.raw_root), "yellow", MONTH, tlc_filename("yellow", MONTH))
     assert env.rows("SELECT DISTINCT _source_file FROM raw.yellow_trips") == [(path,)]
+
+
+def test_unexpected_error_rolls_back_and_frees_connection(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bug mid-transaction must not leave it open, or every later month in the run fails."""
+    env.validated(trips(3))
+    env.run("r1")
+    env.validated(trips(2), run_id="r2")
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(env.ledger, "advance", boom)
+    with pytest.raises(RuntimeError, match="bug"):
+        env.run("r2")
+
+    env.conn.begin()  # would raise TransactionException if the txn leaked
+    env.conn.rollback()
+    assert env.rows("SELECT count(*), any_value(_run_id) FROM raw.yellow_trips") == [(3, "r1")]

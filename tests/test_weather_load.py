@@ -242,3 +242,21 @@ def test_load_with_file_gone_fails_not_crashes(env: Env) -> None:
     assert env.load() is Status.FAILED
     error = env.entry_error()
     assert error is not None and error.startswith("load failed:")
+
+
+def test_unexpected_error_rolls_back_and_frees_connection(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.downloaded(doc())
+    env.validate()
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(env.ledger, "advance", boom)
+    with pytest.raises(RuntimeError, match="bug"):
+        env.load()
+
+    env.conn.begin()
+    env.conn.rollback()
+    assert env.conn.execute("SELECT count(*) FROM raw.weather_hourly").fetchone() == (0,)

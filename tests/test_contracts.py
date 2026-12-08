@@ -88,7 +88,9 @@ def test_missing_required_column_fails() -> None:
         ("passenger_count", "INTEGER", True),  # number accepts int
         ("fare_amount", "DECIMAL(10,2)", True),
         ("fare_amount", "VARCHAR", False),
-        ("tpep_pickup_datetime", "TIMESTAMP WITH TIME ZONE", True),
+        # tz-aware would be cast to naive using the session TimeZone: machine-dependent
+        ("tpep_pickup_datetime", "TIMESTAMP WITH TIME ZONE", False),
+        ("tpep_pickup_datetime", "TIMESTAMP_NS", True),
         ("tpep_pickup_datetime", "VARCHAR", False),
     ],
 )
