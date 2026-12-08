@@ -59,7 +59,7 @@ Rerun rules:
 
 Idempotency:
 - Download to a temp path, then atomic rename. No partial files.
-- Load = `DELETE WHERE feed=? AND month=?` + `INSERT` in one transaction. Rerunning any month gives the same result.
+- Load = `DELETE WHERE month=?` + `INSERT` + ledger `loaded` in one transaction (one `raw.<feed>_trips` table per feed). Rerunning any month gives the same result; a failed insert leaves the previous load intact.
 
 ## Warehouse migrations
 
@@ -72,7 +72,8 @@ Idempotency:
 Types are families, not exact DuckDB types: `int`, `float`, `number` (int or float), `timestamp`, `string`. TLC drifts physical types across years (e.g. `passenger_count` DOUBLE vs BIGINT). Names match case-insensitively, then aliases. Schema is read from the parquet footer with `hive_partitioning = false` (else the `month=` folder shows up as a column).
 
 - Known drift (alias, castable type): normalize + cast, load.
-- Unknown new column: load it into raw, log a `schema_drift` warning, note it in the ledger.
+- Unknown new column: load it into raw's `_extra` JSON column, log a `schema_drift` warning, note it in the ledger. Promote it to a real column via contract + migration.
+- Raw column types: `int` → BIGINT, `float`/`number` → DOUBLE, `timestamp` → TIMESTAMP, `string` → VARCHAR. Absent optional columns load as NULL.
 - Required column missing or uncastable: file → `failed` with reason. Other months continue.
 
 ## Data quality
