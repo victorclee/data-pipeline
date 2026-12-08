@@ -1,38 +1,25 @@
 import json
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Warehouse
+from conftest import Warehouse, weather_doc
 
 from tlc_weather.ledger import Status
 from tlc_weather.sources import raw_path
 from tlc_weather.weather import (
-    EXPECTED_UNITS,
     check_weather,
     load_weather_month,
     validate_weather_month,
 )
-from tlc_weather.weather_source import HOURLY_VARS
 
 MONTH = "2024-01"
 HOURS = 31 * 24
 
 
 def doc(hours: int = HOURS, start: str = "2024-01-01T00:00") -> dict[str, Any]:
-    t0 = datetime.fromisoformat(start)
-    times = [(t0 + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(hours)]
-    hourly: dict[str, list[Any]] = {"time": times}
-    for var in HOURLY_VARS:
-        hourly[var] = [3 if var == "weather_code" else float(i % 10) for i in range(hours)]
-    return {
-        "latitude": 40.808434,
-        "longitude": -74.0199,
-        "timezone": "GMT",
-        "hourly_units": {"time": "iso8601", **EXPECTED_UNITS},
-        "hourly": hourly,
-    }
+    return weather_doc(MONTH, hours, start)
 
 
 # --- pure checks -------------------------------------------------------------
@@ -118,7 +105,7 @@ def test_validate_good_file(env: Env) -> None:
     env.downloaded(doc())
 
     assert env.validate() is Status.VALIDATED
-    [m] = env.metrics.for_run("r1")
+    [m] = env.metrics_for("r1")
     assert (m.stage, m.feed, m.status) == ("validate", "weather", "validated")
 
 
@@ -177,7 +164,7 @@ def test_load_inserts_one_row_per_hour(env: Env) -> None:
     assert first == (0.0, 3)
     entry = env.entry("weather", MONTH)
     assert (entry.status, entry.row_count) == (Status.LOADED, HOURS)
-    load_metric = [m for m in env.metrics.for_run("r1") if m.stage == "load"]
+    load_metric = [m for m in env.metrics_for("r1") if m.stage == "load"]
     assert [(m.rows_in, m.rows_out) for m in load_metric] == [(HOURS, HOURS)]
 
 
@@ -212,7 +199,7 @@ def test_load_skips_month_not_validated(env: Env) -> None:
     env.downloaded(doc())
 
     assert env.load() is Status.DOWNLOADED
-    [m] = env.metrics.for_run("r1")
+    [m] = env.metrics_for("r1")
     assert (m.stage, m.status) == ("load", "skipped")
 
 

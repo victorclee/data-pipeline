@@ -52,15 +52,8 @@ class StageMetrics:
                 m.duration_ms,
             ],
         )
-        level = logging.ERROR if m.status == "failed" else logging.INFO
+        level = logging.ERROR if m.status in ("failed", "error") else logging.INFO
         log.log(level, "stage.done", **asdict(m))
-
-    def for_run(self, run_id: str) -> list[StageMetric]:
-        rows = self._conn.execute(
-            f"SELECT {_COLUMNS} FROM ops.stage_metrics WHERE run_id = ? ORDER BY id",
-            [run_id],
-        ).fetchall()
-        return [StageMetric(*row) for row in rows]
 
 
 @dataclass(frozen=True)
@@ -83,20 +76,28 @@ def run_stage(
     month: str,
     body: Callable[[], StageOutcome],
 ) -> Status | None:
-    """Time body(), record exactly one stage_metrics row, return the ledger status."""
+    """Time body(), record exactly one stage_metrics row, return the ledger status.
+
+    If body() raises, an `error` row is still recorded before the exception propagates.
+    """
     started = time.monotonic()
-    out = body()
-    metrics.record(
-        StageMetric(
-            run_id=run_id,
-            stage=stage,
-            feed=feed,
-            month=month,
-            status=out.label,
-            rows_in=out.rows_in,
-            rows_out=out.rows_out,
-            size_bytes=out.size_bytes,
-            duration_ms=int((time.monotonic() - started) * 1000),
+    try:
+        out = body()
+    except BaseException:
+        out = StageOutcome(None, "error")
+        raise
+    finally:
+        metrics.record(
+            StageMetric(
+                run_id=run_id,
+                stage=stage,
+                feed=feed,
+                month=month,
+                status=out.label,
+                rows_in=out.rows_in,
+                rows_out=out.rows_out,
+                size_bytes=out.size_bytes,
+                duration_ms=int((time.monotonic() - started) * 1000),
+            )
         )
-    )
     return out.status

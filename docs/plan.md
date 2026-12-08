@@ -48,7 +48,7 @@ contracts/yellow.yaml, contracts/green.yaml
 
 One row per source unit `(feed, month)`; weather is feed `weather`.
 
-Columns: `feed`, `month`, `status`, `source_url`, `etag`, `run_id`, `sha256`, `row_count`, `error`, `note` (e.g. `schema_drift: <cols>`), `attempts`; `updated_at` to add with `pipeline status`. Not stored: local path (derived by `raw_path`), `last_modified` (etag covers change detection), `content_length` (checked at download, see below).
+Columns: `feed`, `month`, `status`, `source_url`, `etag`, `run_id`, `sha256`, `row_count`, `error`, `note` (e.g. `schema_drift: <cols>`), `attempts`. Not stored: `updated_at` (`run_id` → `ops.runs.started_at` gives it), local path (derived by `raw_path`), `last_modified` (etag covers change detection), `content_length` (checked at download, see below).
 
 Status flow: `pending → downloaded → validated → loaded`, any step `→ failed`. Allowed transitions live in one map and are unit tested.
 
@@ -91,10 +91,11 @@ Types are families, not exact DuckDB types: `int`, `float`, `number` (int or flo
 
 ## CLI (`pipeline run`, `pipeline status`)
 
-Requirements found in review, to build with the CLI:
-- `run --month M`: validate `YYYY-MM` up front; ingest → validate → load yellow M and weather M **and M+1** (the last 5 local hours of M come from M+1's UTC file); then `dbt build`.
-- Errors during discovery (network down, 5xx on HEAD) are caught per feed/month in `core`, logged, and mark the run failed (exit 1) instead of crashing the run.
-- `status` reports raw row counts per feed/month from the raw tables (the truth) next to ledger state, because the ledger reflects the latest attempt.
+`cli.py` (typer) is a thin shell over `core.py` (plain functions: `run_month`, `transform`, `status`).
+
+- `pipeline run --month M`: rejects anything but `YYYY-MM` as a usage error before touching the warehouse; ingest → validate → load yellow M and weather M **and M+1** (the last 5 local hours of M come from M+1's UTC file); then `dbt build` (`--skip-transform` to stop at raw). Each feed/month is an independent unit: network/IO/DB errors (`httpx.HTTPError`, `OSError`, `duckdb.Error`) are logged and reported for that unit and the others still run; anything else is a bug and crashes loudly. A crashing stage still writes an `error` row to `ops.stage_metrics`. One `ops.runs` row per invocation (`running` → `ok` / `failed` / `error`, git SHA, error summary).
+- `pipeline status`: ledger per feed/month with raw row counts read from the raw tables (the truth; the ledger reflects the latest attempt), attempts, error/note, latest loaded month per feed, recent runs. Offline: it does not probe upstream, so "lag vs upstream" is left to the scheduled Action (slice 4).
+- Paths default to the current directory (`data/`, `warehouse.duckdb`, `logs/`, `contracts/`, `transform/`), all overridable.
 
 ## Data quality
 
@@ -106,17 +107,17 @@ Marts use `is_valid` rows only. `dq_summary` counts each flag per feed per month
 
 ## Observability
 
-- Logs: `structlog` JSON to stdout + `logs/run_<id>.jsonl`. Every line has `run_id`, `feed`, `month`, `stage`, `duration_ms`.
-- `ops.runs`: run_id, command, start/end, status, git SHA.
+- Logs: `structlog` to stderr (readable) + `logs/run_<id>.jsonl` (JSON). Every line has `run_id`, `level`, `timestamp`; `stage.done` lines also carry `feed`, `month`, `stage`, `duration_ms` and row/byte counts.
+- `ops.runs`: run_id, command, status, git SHA, error, started_at, finished_at. A run that crashed hard stays `running`.
 - `configure_logging(run_id, log_dir)` sends every structlog event (with `run_id`, `level`, UTC `timestamp`) to `logs/run_<id>.jsonl` and readable to stderr.
 - Every `ops.stage_metrics` row is also logged as a `stage.done` structlog event (level `error` if failed). Written in one call, so they cannot drift apart.
 - `ops.stage_metrics`: run_id, feed, month, stage, rows_in, rows_out, size_bytes, duration_ms, status, recorded_at. One row per step call, including skips (ingest statuses: `unpublished`, `skipped`, `downloaded`, `failed`).
-- Freshness (latest loaded month per feed vs latest available upstream) is a query inside `pipeline status`, not a stored view.
+- Freshness: `pipeline status` shows the latest loaded month per feed (a query, not a stored view). Comparing against latest available upstream needs network, so it lives in the slice 4 scheduled Action.
 - `pipeline status`: ledger summary, recent runs, failures, lag.
 
 ## Alerts
 
-Exit codes: `0` ok, `1` failures. `2` = warnings only, behind a flag, added in slice 4 with the scheduled Action.
+Exit codes: `0` ok, `1` failures, `2` usage error (click/typer convention, e.g. bad `--month`). `3` = warnings only, behind a flag, added in slice 4 with the scheduled Action.
 
 Scheduled GitHub Action runs the latest month only (small); full backfill stays local. Warnings go to `$GITHUB_STEP_SUMMARY`. A failed workflow emails the owner.
 

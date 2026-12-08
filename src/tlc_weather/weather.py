@@ -22,9 +22,10 @@ EXPECTED_UNITS: dict[str, str] = {
     "wind_speed_10m": "km/h",
     "weather_code": "wmo code",
 }
+RAW_TABLE = "raw.weather_hourly"
 _COLUMNS = ("time", *HOURLY_VARS)
 _INSERT = (
-    "INSERT INTO raw.weather_hourly (observed_at_utc, "
+    f"INSERT INTO {RAW_TABLE} (observed_at_utc, "
     + ", ".join(HOURLY_VARS)
     + ", grid_latitude, grid_longitude, month, _source_file, _run_id) VALUES ("
     + ", ".join("?" * (len(HOURLY_VARS) + 6))
@@ -150,7 +151,7 @@ def _load(
         return StageOutcome(Status.FAILED, "failed")
     conn.begin()
     try:
-        conn.execute("DELETE FROM raw.weather_hourly WHERE month = ?", [month])
+        conn.execute(f"DELETE FROM {RAW_TABLE} WHERE month = ?", [month])
         conn.executemany(_INSERT, rows)
         ledger.advance(FEED, month, Status.LOADED, run_id, row_count=len(rows))
         conn.commit()

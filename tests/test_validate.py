@@ -83,7 +83,7 @@ def test_conforming_file_is_validated(env: Env) -> None:
 
     assert env.run() is Status.VALIDATED
     assert env.entry("yellow", MONTH).status is Status.VALIDATED
-    [m] = env.metrics.for_run("r1")
+    [m] = env.metrics_for("r1")
     assert (m.stage, m.status) == ("validate", "validated")
 
 
@@ -109,7 +109,7 @@ def test_missing_required_column_fails_with_reason(env: Env) -> None:
     entry = env.entry("yellow", MONTH)
     assert entry.status is Status.FAILED
     assert entry.error == "missing required column: fare_amount"
-    [m] = env.metrics.for_run("r1")
+    [m] = env.metrics_for("r1")
     assert m.status == "failed"
 
 
@@ -124,7 +124,7 @@ def test_unreadable_file_fails(env: Env) -> None:
 
 def test_month_not_downloaded_is_skipped(env: Env) -> None:
     assert env.run() is None
-    [m] = env.metrics.for_run("r1")
+    [m] = env.metrics_for("r1")
     assert m.status == "skipped"
 
 
@@ -136,5 +136,5 @@ def test_already_validated_month_is_left_alone(env: Env) -> None:
 
     entry = env.entry("yellow", MONTH)
     assert entry.run_id == "r1"
-    [m] = env.metrics.for_run("r2")
+    [m] = env.metrics_for("r2")
     assert m.status == "skipped"

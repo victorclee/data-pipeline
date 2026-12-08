@@ -6,9 +6,8 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from dbt.cli.main import dbtRunner
 
-from tlc_weather import db
+from tlc_weather import core, db
 
 REPO = Path(__file__).resolve().parents[1]
 PROJECT = REPO / "transform"
@@ -54,24 +53,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> Iterator[duckdb.DuckDBPyC
     _seed_raw(conn)
     conn.close()
 
-    mp = pytest.MonkeyPatch()
-    mp.setenv("TLC_WAREHOUSE", str(path))
-    result = dbtRunner().invoke(
-        [
-            "build",
-            "--project-dir",
-            str(PROJECT),
-            "--profiles-dir",
-            str(PROJECT),
-            "--target-path",
-            str(tmp / "target"),
-            "--log-path",
-            str(tmp / "logs"),
-            "--quiet",
-        ]
-    )
-    mp.undo()
-    assert result.success, result.exception
+    assert core.transform(path, PROJECT, tmp / "dbt")
 
     conn = duckdb.connect(str(path))  # same config as dbt's in-process connection
     yield conn

@@ -11,7 +11,11 @@ dependencies = [
     "httpx>=0.29.0",
     "pyyaml>=6.0.4",
     "structlog>=26.1.0",
+    "typer>=0.29.3",
 ]
+
+[project.scripts]
+pipeline = "tlc_weather.cli:app"
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]

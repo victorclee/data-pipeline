@@ -88,6 +88,18 @@ MIGRATIONS: list[str] = [
         _loaded_at TIMESTAMPTZ NOT NULL DEFAULT current_timestamp
     );
     """,
+    # 4: one row per pipeline invocation
+    """
+    CREATE TABLE ops.runs (
+        run_id VARCHAR PRIMARY KEY,
+        command VARCHAR NOT NULL,
+        status VARCHAR NOT NULL,
+        git_sha VARCHAR,
+        error VARCHAR,
+        started_at TIMESTAMPTZ NOT NULL DEFAULT current_timestamp,
+        finished_at TIMESTAMPTZ
+    );
+    """,
 ]
 
 _BOOKKEEPING = """

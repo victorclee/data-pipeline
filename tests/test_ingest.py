@@ -145,7 +145,7 @@ def test_each_call_writes_one_stage_metric(
 
     env.run("r1")
 
-    [m] = env.metrics.for_run("r1")
+    [m] = env.metrics_for("r1")
     assert (m.stage, m.feed, m.month, m.status) == ("ingest", "yellow", MONTH, status)
     assert m.size_bytes == size_bytes
     assert m.duration_ms >= 0
@@ -158,7 +158,7 @@ def test_skipped_month_writes_skipped_metric(env: Env) -> None:
 
     env.run("r2")
 
-    [m] = env.metrics.for_run("r2")
+    [m] = env.metrics_for("r2")
     assert m.status == "skipped"
 
 

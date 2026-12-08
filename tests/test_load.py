@@ -152,7 +152,7 @@ def test_no_unknown_columns_means_null_extra(env: Env) -> None:
 
 def test_month_not_validated_is_skipped(env: Env) -> None:
     assert env.run() is None
-    [m] = env.metrics.for_run("r1")
+    [m] = env.metrics_for("r1")
     assert (m.stage, m.status) == ("load", "skipped")
 
 
@@ -161,7 +161,7 @@ def test_metric_counts_rows_in_and_out(env: Env) -> None:
 
     env.run()
 
-    [m] = env.metrics.for_run("r1")
+    [m] = env.metrics_for("r1")
     assert (m.stage, m.status, m.rows_in, m.rows_out) == ("load", "loaded", 4, 4)
 
 
