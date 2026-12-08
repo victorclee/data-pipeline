@@ -77,7 +77,15 @@ Types are families, not exact DuckDB types: `int`, `float`, `number` (int or flo
 - Raw column types: `int` → BIGINT, `float`/`number` → DOUBLE, `timestamp` → TIMESTAMP, `string` → VARCHAR. Absent optional columns load as NULL.
 - Required column missing or uncastable: file → `failed` with reason. Other months continue.
 
-## Data quality
+## Transforms (dbt)
+
+`transform/` is a dbt-duckdb project; `TLC_WAREHOUSE` points it at the warehouse file. Anonymous usage stats are off (tests and CI run offline).
+
+- `staging.stg_yellow_trips`: trips + `duration_min`, `is_card`. No filtering until slice 2 DQ.
+- `staging.stg_weather_hourly`: UTC → NYC local hour (TLC timestamps are naive local). DST fall-back merges two UTC hours into one local hour (avg levels, sum amounts, worst `weather_code`, `utc_hours = 2`); spring-forward's missing hour has no row. Source test: `raw.weather_hourly.observed_at_utc` unique, else a duplicate would be double-counted here.
+- `marts.rides_weather_hourly`: one row per local hour with weather, only for months whose trips are loaded (weather lands ~2 months before TLC; without the filter those hours read as 0 rides). Hours with no rides show `rides = 0`.
+- Month edge: the last 5 local hours of a month (19:00–23:00 EST) come from the next month's UTC weather file, so a run for month M also fetches weather M+1 when published.
+
 
 Staging adds one boolean per rule plus `is_valid`. Rules are defined once (macro or seed: name, SQL condition, description) so docs and code match.
 
@@ -108,7 +116,7 @@ Scheduled GitHub Action runs the latest month only (small); full backfill stays 
 - Unit (`pytest`): ledger transitions, contract parsing, alias/cast rules, month discovery, exit-code logic. No network.
 - Integration: real DuckDB in `tmp_path` via the `fsspec` seam. Tiny Parquet fixtures (~20 rows) per drift case and per bad-row rule. HTTP faked (`respx`). Run-twice tests prove idempotency.
 - dbt: schema tests + unit tests for flag logic, on fixtures.
-- PR CI (`.github/workflows/ci.yml`, on PRs and pushes to `main`): `uv sync --locked`, `ruff check`, `ruff format --check`, `mypy`, `pytest`; `dbt build` on fixtures once dbt exists. No network, under 2 minutes.
+- PR CI (`.github/workflows/ci.yml`, on PRs and pushes to `main`): `uv sync --locked`, `ruff check`, `ruff format --check`, `mypy`, `pytest`. `tests/test_dbt.py` runs `dbt build` in-process on a tiny fixture warehouse, so CI covers dbt models + tests without a separate step. No network, under 2 minutes.
 - Live smoke: the scheduled latest-month Action.
 
 ## Slices
@@ -118,7 +126,7 @@ Scheduled GitHub Action runs the latest month only (small); full backfill stays 
 | 1 | `slice-1-yellow-e2e` | Yellow 2024-01 + weather 2024-01: download → ledger → contract → raw load → staging → hourly mart → `pipeline status`. PR CI (pulled forward from slice 4 so every later PR is checked) |
 | 2 | `slice-2-green-dq` | Green, union + conform, DQ flags, `dq_summary` |
 | 3 | `slice-3-backfill` | Full 2019+ backfill, drift cases, failure / retry / etag-redo paths |
-| 4 | `slice-4-polish` | Daily rollup, zone seed, scheduled Action, README with charts |
+| 4 | `slice-4-polish` | Daily rollup, zone seed, scheduled Action, README with charts. Pin GitHub Actions to commit SHAs + Dependabot for action updates (before the workflow gains schedules or secrets) |
 | Later | | Dagster wrapper, quarantine table, webhook notify, FHVHV feed, forecast-accuracy scoring |
 
 ## Design patterns
