@@ -1,0 +1,13 @@
+sources:
+  - name: raw
+    schema: raw
+    description: Loaded by the Python pipeline (ingest -> validate -> load). Canonical names, typed.
+    tables:
+      - name: yellow_trips
+        description: Yellow taxi trips, one row per trip. Timestamps are naive NYC local time.
+      - name: weather_hourly
+        description: Open-Meteo ERA5 hourly weather in UTC, one row per UTC hour.
+        columns:
+          - name: observed_at_utc
+            description: A duplicate here would be double-counted in staging's DST merge.
+            data_tests: [unique, not_null]

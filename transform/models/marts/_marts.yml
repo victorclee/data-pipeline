@@ -1,0 +1,10 @@
+models:
+  - name: rides_weather_hourly
+    description: Citywide yellow rides and trip economics per NYC local hour, with that hour's weather.
+    columns:
+      - name: hour_local
+        data_tests: [unique, not_null]
+      - name: rides
+        data_tests: [not_null]
+      - name: tip_pct_card
+        description: Tip / fare over card trips only (cash tips are not recorded).

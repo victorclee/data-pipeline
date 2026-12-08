@@ -1,0 +1,24 @@
+# Yellow taxi trip records. Canonical names are snake_case; aliases cover TLC names.
+# Types are families: int, float, number (int or float), timestamp, string.
+# Required = needed by the hourly mart. Names match case-insensitively.
+feed: yellow
+columns:
+  vendor_id:             {type: int, aliases: [VendorID]}
+  pickup_at:             {type: timestamp, required: true, aliases: [tpep_pickup_datetime]}
+  dropoff_at:            {type: timestamp, required: true, aliases: [tpep_dropoff_datetime]}
+  passenger_count:       {type: number}
+  trip_distance:         {type: float, required: true}
+  ratecode_id:           {type: number, aliases: [RatecodeID]}
+  store_and_fwd_flag:    {type: string}
+  pu_location_id:        {type: int, required: true, aliases: [PULocationID]}
+  do_location_id:        {type: int, required: true, aliases: [DOLocationID]}
+  payment_type:          {type: number}
+  fare_amount:           {type: float, required: true}
+  extra:                 {type: float}
+  mta_tax:               {type: float}
+  tip_amount:            {type: float}
+  tolls_amount:          {type: float}
+  improvement_surcharge: {type: float}
+  total_amount:          {type: float, required: true}
+  congestion_surcharge:  {type: float}
+  airport_fee:           {type: float}

@@ -1,0 +1,50 @@
+[project]
+name = "tlc-weather"
+version = "0.1.0"
+description = "NYC TLC taxi trips + Open-Meteo weather into a DuckDB rides vs weather mart"
+authors = [{ name = "Victor Lee" }]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "dbt-duckdb>=1.11.1",
+    "duckdb>=2.0.1",
+    "fsspec>=2026.9.0",
+    "httpx>=0.29.0",
+    "pyyaml>=6.0.4",
+    "structlog>=26.1.0",
+    "typer>=0.29.3",
+]
+
+[project.scripts]
+pipeline = "tlc_weather.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+
+[[tool.mypy.overrides]]
+module = ["fsspec", "fsspec.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.6",
+    "types-pyyaml>=6.0.12.20261206",
+]

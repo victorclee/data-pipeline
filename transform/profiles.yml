@@ -1,0 +1,9 @@
+# Warehouse path comes from TLC_WAREHOUSE (tests point it at a temp file).
+tlc_weather:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('TLC_WAREHOUSE', 'warehouse.duckdb') }}"
+      schema: main
+      threads: 1
