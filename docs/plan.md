@@ -81,7 +81,7 @@ Marts use `is_valid` rows only. `dq_summary` counts each flag per feed per month
 
 - Logs: `structlog` JSON to stdout + `logs/run_<id>.jsonl`. Every line has `run_id`, `feed`, `month`, `stage`, `duration_ms`.
 - `ops.runs`: run_id, command, start/end, status, git SHA.
-- `ops.stage_metrics`: run_id, feed, month, stage, rows_in, rows_out, bytes, duration_ms, status.
+- `ops.stage_metrics`: run_id, feed, month, stage, rows_in, rows_out, size_bytes, duration_ms, status, recorded_at. One row per step call, including skips (ingest statuses: `unpublished`, `skipped`, `downloaded`, `failed`).
 - `ops.freshness`: latest loaded month per feed vs latest available upstream.
 - `pipeline status`: ledger summary, recent runs, failures, lag.
 
