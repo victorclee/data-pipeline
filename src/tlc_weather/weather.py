@@ -38,10 +38,14 @@ def check_weather(doc: dict[str, Any], month: str) -> tuple[list[str], str | Non
     errors: list[str] = []
     if doc.get("timezone") != "GMT":
         errors.append(f"timezone: expected GMT, got {doc.get('timezone')}")
-    hourly: dict[str, list[Any]] = doc.get("hourly") or {}
+    hourly = doc.get("hourly")
+    if not isinstance(hourly, dict):
+        return [*errors, "hourly: expected an object"], None
     missing = [c for c in _COLUMNS if c not in hourly]
     errors += [f"missing hourly variable: {c}" for c in missing]
-    if missing:
+    not_list = [c for c in _COLUMNS if c in hourly and not isinstance(hourly[c], list)]
+    errors += [f"hourly {c}: expected a list" for c in not_list]
+    if missing or not_list:
         return errors, None
 
     first, last = month_bounds(month)
@@ -57,7 +61,9 @@ def check_weather(doc: dict[str, Any], month: str) -> tuple[list[str], str | Non
         if times != want:
             errors.append(f"time not hourly from {want[0]}")
 
-    units: dict[str, str] = doc.get("hourly_units") or {}
+    units = doc.get("hourly_units")
+    if not isinstance(units, dict):
+        units = {}
     for var, unit in EXPECTED_UNITS.items():
         if units.get(var) != unit:
             errors.append(f"{var}: expected unit {unit}, got {units.get(var)}")
@@ -145,10 +151,15 @@ def _load(
         return StageOutcome(entry.status if entry else None, "skipped")
     path = _path(raw_root, month)
     try:
-        rows = _rows(_read(path), month, path, run_id)
-    except (OSError, ValueError, KeyError) as exc:
+        doc = _read(path)
+    except (OSError, ValueError) as exc:
         ledger.fail(FEED, month, run_id, f"load failed: {exc!r}")
         return StageOutcome(Status.FAILED, "failed")
+    errors, _ = check_weather(doc, month)  # the file may have changed since validate
+    if errors:
+        ledger.fail(FEED, month, run_id, "load failed: file changed: " + "; ".join(errors))
+        return StageOutcome(Status.FAILED, "failed")
+    rows = _rows(doc, month, path, run_id)
     conn.begin()
     try:
         conn.execute(f"DELETE FROM {RAW_TABLE} WHERE month = ?", [month])

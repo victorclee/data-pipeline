@@ -192,3 +192,32 @@ def test_transform_builds_mart(env: Env) -> None:
 
     [(rides, hours)] = env.query("SELECT sum(rides), count(*) FROM marts.rides_weather_hourly")
     assert (rides, hours) == (5, 31 * 24)  # full January incl. last 5 local hours from Feb file
+
+
+def _locked(*args: object, **kwargs: object) -> duckdb.DuckDBPyConnection:
+    raise duckdb.IOException('Could not set lock on file "warehouse.duckdb"')
+
+
+def test_transform_result_survives_unwritable_metric(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another process grabbing the warehouse after dbt must not turn success into an error."""
+    monkeypatch.setattr(core, "transform", lambda *a, **k: True)
+    monkeypatch.setattr(db, "connect", _locked)
+
+    assert core.run_transform(
+        tmp_path / "w.duckdb", tmp_path, tmp_path, run_id="r", month="2024-01"
+    )
+
+
+def test_transform_exception_survives_unwritable_metric(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(*args: object, **kwargs: object) -> bool:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(core, "transform", interrupted)
+    monkeypatch.setattr(db, "connect", _locked)
+
+    with pytest.raises(KeyboardInterrupt):
+        core.run_transform(tmp_path / "w.duckdb", tmp_path, tmp_path, run_id="r", month="2024-01")

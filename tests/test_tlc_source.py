@@ -7,6 +7,7 @@ import respx
 from fsspec.implementations.local import LocalFileSystem
 
 from tlc_weather.ledger import RemoteMeta
+from tlc_weather.sources import SizeMismatch
 from tlc_weather.tlc_source import TlcSource
 
 BASE = "https://cdn.example/trip-data"
@@ -77,6 +78,19 @@ def test_fetch_http_error_keeps_existing_file(source: TlcSource, tmp_path: Path)
 
     with pytest.raises(httpx.HTTPStatusError):
         source.fetch("2024-01", str(dest), LocalFileSystem())
+
+    assert dest.read_bytes() == b"old good copy"
+    assert list(tmp_path.iterdir()) == [dest]
+
+
+@respx.mock
+def test_fetch_size_mismatch_keeps_existing_file(source: TlcSource, tmp_path: Path) -> None:
+    dest = tmp_path / "yellow_2024-01.parquet"
+    dest.write_bytes(b"old good copy")
+    respx.get(source.url("2024-01")).respond(200, content=b"BAD")
+
+    with pytest.raises(SizeMismatch, match="expected 999 bytes, got 3"):
+        source.fetch("2024-01", str(dest), LocalFileSystem(), expected_size=999)
 
     assert dest.read_bytes() == b"old good copy"
     assert list(tmp_path.iterdir()) == [dest]

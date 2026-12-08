@@ -68,5 +68,7 @@ class OpenMeteoSource:
             return None
         return RemoteMeta(self.url(month), etag=None, content_length=None)
 
-    def fetch(self, month: str, dest: str, fs: AbstractFileSystem) -> str:
-        return atomic_download(self._http, self.url(month), dest, fs)
+    def fetch(
+        self, month: str, dest: str, fs: AbstractFileSystem, expected_size: int | None = None
+    ) -> str:
+        return atomic_download(self._http, self.url(month), dest, fs, expected_size)
