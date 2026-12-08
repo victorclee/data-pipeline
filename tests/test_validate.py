@@ -115,6 +115,9 @@ def test_unknown_column_warns_but_validates(env: Env) -> None:
     assert warn["event"] == "schema_drift"
     assert warn["columns"] == ["cbd_congestion_fee"]
     assert (warn["feed"], warn["month"]) == ("yellow", MONTH)
+    entry = env.ledger.get("yellow", MONTH)
+    assert entry is not None
+    assert entry.note == "schema_drift: cbd_congestion_fee"
 
 
 def test_missing_required_column_fails_with_reason(env: Env) -> None:

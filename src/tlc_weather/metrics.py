@@ -1,8 +1,16 @@
-"""Per-stage run metrics in ops.stage_metrics: one row per (run, stage, feed, month)."""
+"""Per-stage run metrics in ops.stage_metrics: one row per (run, stage, feed, month).
 
-from dataclasses import dataclass
+Every recorded metric is also emitted as a `stage.done` structlog event, so a step
+cannot write one without the other.
+"""
+
+import logging
+from dataclasses import asdict, dataclass
 
 import duckdb
+import structlog
+
+log = structlog.get_logger()
 
 
 @dataclass(frozen=True)
@@ -59,6 +67,8 @@ class StageMetrics:
                 m.duration_ms,
             ],
         )
+        level = logging.ERROR if m.status == "failed" else logging.INFO
+        log.log(level, "stage.done", **asdict(m))
 
     def for_run(self, run_id: str) -> list[StageMetric]:
         rows = self._conn.execute(

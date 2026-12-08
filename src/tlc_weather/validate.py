@@ -75,11 +75,13 @@ def _validate(
         return Status.FAILED, Status.FAILED.value
 
     result = check_schema(contract, actual)
+    note = None
     if result.unknown:
         log.warning("schema_drift", feed=feed, month=month, columns=result.unknown)
+        note = "schema_drift: " + ", ".join(result.unknown)
     if not result.ok:
         ledger.fail(feed, month, run_id, "; ".join(result.errors))
         return Status.FAILED, Status.FAILED.value
 
-    ledger.advance(feed, month, Status.VALIDATED, run_id)
+    ledger.advance(feed, month, Status.VALIDATED, run_id, note=note)
     return Status.VALIDATED, Status.VALIDATED.value

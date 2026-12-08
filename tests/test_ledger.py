@@ -121,3 +121,18 @@ def test_reregistering_unit_resets_to_pending_without_duplicating(ledger: Ledger
 def test_fail_on_unknown_unit_raises(ledger: Ledger) -> None:
     with pytest.raises(KeyError, match="yellow 2024-01"):
         ledger.fail(FEED, MONTH, run_id="r1", error="boom")
+
+
+def test_advance_can_attach_note_and_register_clears_it(ledger: Ledger) -> None:
+    ledger.register(FEED, MONTH, REMOTE, run_id="r1")
+    ledger.advance(FEED, MONTH, Status.DOWNLOADED, run_id="r1", sha256="abc")
+    ledger.advance(FEED, MONTH, Status.VALIDATED, run_id="r1", note="schema_drift: x")
+
+    entry = ledger.get(FEED, MONTH)
+    assert entry is not None
+    assert entry.note == "schema_drift: x"
+
+    ledger.register(FEED, MONTH, REMOTE, run_id="r2")
+    entry = ledger.get(FEED, MONTH)
+    assert entry is not None
+    assert entry.note is None

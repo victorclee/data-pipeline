@@ -48,7 +48,7 @@ contracts/yellow.yaml, contracts/green.yaml
 
 One row per source unit `(feed, month)`; weather is feed `weather`.
 
-Columns: `source_url`, remote `etag` / `content_length` / `last_modified`, `local_path`, `sha256`, `row_count`, `status`, `attempts`, `error`, `created_at`, `updated_at`, `run_id`.
+Columns: `source_url`, remote `etag` / `content_length` / `last_modified`, `local_path`, `sha256`, `row_count`, `status`, `attempts`, `error`, `note` (e.g. `schema_drift: <cols>`), `created_at`, `updated_at`, `run_id`.
 
 Status flow: `pending → downloaded → validated → loaded`, any step `→ failed`. Allowed transitions live in one map and are unit tested.
 
@@ -83,6 +83,7 @@ Marts use `is_valid` rows only. `dq_summary` counts each flag per feed per month
 
 - Logs: `structlog` JSON to stdout + `logs/run_<id>.jsonl`. Every line has `run_id`, `feed`, `month`, `stage`, `duration_ms`.
 - `ops.runs`: run_id, command, start/end, status, git SHA.
+- Every `ops.stage_metrics` row is also logged as a `stage.done` structlog event (level `error` if failed). Written in one call, so they cannot drift apart.
 - `ops.stage_metrics`: run_id, feed, month, stage, rows_in, rows_out, size_bytes, duration_ms, status, recorded_at. One row per step call, including skips (ingest statuses: `unpublished`, `skipped`, `downloaded`, `failed`).
 - `ops.freshness`: latest loaded month per feed vs latest available upstream.
 - `pipeline status`: ledger summary, recent runs, failures, lag.

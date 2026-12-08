@@ -43,10 +43,11 @@ class LedgerEntry:
     sha256: str | None
     row_count: int | None
     error: str | None
+    note: str | None
     attempts: int
 
 
-_COLUMNS = "feed, month, status, source_url, etag, run_id, sha256, row_count, error, attempts"
+_COLUMNS = "feed, month, status, source_url, etag, run_id, sha256, row_count, error, note, attempts"
 
 _SCHEMA = """
 CREATE SCHEMA IF NOT EXISTS ops;
@@ -60,6 +61,7 @@ CREATE TABLE IF NOT EXISTS ops.ledger (
     sha256 VARCHAR,
     row_count BIGINT,
     error VARCHAR,
+    note VARCHAR,
     attempts INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (feed, month)
 );
@@ -78,13 +80,13 @@ class Ledger:
         return entry.etag != remote.etag
 
     def register(self, feed: str, month: str, remote: RemoteMeta, run_id: str) -> None:
-        """Start (or restart) a unit at pending. Keeps attempts; clears per-try results."""
+        """Start (or restart) a unit at pending. Keeps attempts; clears per-try results + note."""
         self._conn.execute(
             f"INSERT INTO ops.ledger ({_COLUMNS}) "
-            "VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0) "
+            "VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, 0) "
             "ON CONFLICT (feed, month) DO UPDATE SET status = excluded.status, "
             "source_url = excluded.source_url, etag = excluded.etag, "
-            "run_id = excluded.run_id, sha256 = NULL, row_count = NULL, error = NULL",
+            "run_id = excluded.run_id, sha256 = NULL, row_count = NULL, error = NULL, note = NULL",
             [feed, month, Status.PENDING.value, remote.url, remote.etag, run_id],
         )
 
@@ -96,6 +98,7 @@ class Ledger:
         run_id: str,
         sha256: str | None = None,
         row_count: int | None = None,
+        note: str | None = None,
     ) -> None:
         """Move a unit one step forward. Raises IllegalTransition on any other move."""
         current = self.get(feed, month)
@@ -104,9 +107,10 @@ class Ledger:
             raise IllegalTransition(f"{feed} {month}: {frm} -> {to.value}")
         self._conn.execute(
             "UPDATE ops.ledger SET status = ?, run_id = ?, "
-            "sha256 = coalesce(?, sha256), row_count = coalesce(?, row_count) "
+            "sha256 = coalesce(?, sha256), row_count = coalesce(?, row_count), "
+            "note = coalesce(?, note) "
             "WHERE feed = ? AND month = ?",
-            [to.value, run_id, sha256, row_count, feed, month],
+            [to.value, run_id, sha256, row_count, note, feed, month],
         )
 
     def fail(self, feed: str, month: str, run_id: str, error: str) -> None:
