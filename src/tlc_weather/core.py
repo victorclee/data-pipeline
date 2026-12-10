@@ -1,8 +1,8 @@
 """Pipeline facade: the few functions the CLI (and later Dagster) call. Plain functions.
 
-run_month: yellow M + weather M and M+1 (M's last local hours live in M+1's UTC file),
-each feed/month as an independent unit: one unit's network/IO error is logged and
-reported, the others still run.
+run_month: each TLC feed (yellow, green) M + weather M and M+1 (M's last local hours live
+in M+1's UTC file), each feed/month as an independent unit: one unit's network/IO error is
+logged and reported, the others still run.
 """
 
 import logging
@@ -33,6 +33,10 @@ from tlc_weather.validate import validate_month
 
 log = structlog.get_logger()
 
+# Each needs contracts/<feed>.yaml, a raw.<feed>_trips migration and an entry in the dbt var
+# tlc_feeds (transform/dbt_project.yml).
+TLC_FEEDS = ("yellow", "green")
+
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 # Errors a unit can hit for outside reasons (network, disk, DB I/O). Anything else is a bug
 # and should crash the run loudly.
@@ -48,6 +52,20 @@ def parse_month(text: str) -> str:
 def next_month(month: str) -> str:
     year, mon = (int(p) for p in month.split("-"))
     return f"{year + mon // 12}-{mon % 12 + 1:02d}"
+
+
+@dataclass(frozen=True)
+class TlcFeed:
+    """A TLC feed's contract and source, paired once so they cannot disagree."""
+
+    contract: Contract
+    source: Source
+
+    def __post_init__(self) -> None:
+        if self.contract.feed != self.source.feed:
+            raise ValueError(
+                f"contract {self.contract.feed!r} does not match source {self.source.feed!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -82,26 +100,24 @@ def run_month(
     run_id: str,
     *,
     raw_root: str,
-    contract: Contract,
-    tlc: Source,
+    tlc: list[TlcFeed],
     weather: Source,
     fs: AbstractFileSystem,
 ) -> list[UnitResult]:
     month = parse_month(month)
-    if contract.feed != tlc.feed:
-        raise ValueError(f"contract {contract.feed!r} does not match source {tlc.feed!r}")
     ledger, metrics = Ledger(conn), StageMetrics(conn)
 
     results = [
         _run_unit(
-            tlc.feed,
+            f.source.feed,
             month,
             [
-                partial(ingest_month, tlc, ledger, metrics, fs, raw_root, month, run_id),
-                partial(validate_month, conn, contract, ledger, metrics, raw_root, month, run_id),
-                partial(load_month, conn, contract, ledger, metrics, raw_root, month, run_id),
+                partial(ingest_month, f.source, ledger, metrics, fs, raw_root, month, run_id),
+                partial(validate_month, conn, f.contract, ledger, metrics, raw_root, month, run_id),
+                partial(load_month, conn, f.contract, ledger, metrics, raw_root, month, run_id),
             ],
         )
+        for f in tlc
     ]
     for wm in (month, next_month(month)):
         results.append(
@@ -120,6 +136,7 @@ def run_month(
 
 def transform(warehouse: Path, project_dir: Path, work_dir: Path) -> bool:
     """dbt build (models + tests) against `warehouse`. Close other connections first."""
+    work_dir = work_dir.absolute()  # dbt would resolve a relative path against project_dir
     previous = os.environ.get("TLC_WAREHOUSE")
     os.environ["TLC_WAREHOUSE"] = str(warehouse)
     try:
@@ -198,8 +215,9 @@ class StatusReport:
     latest_loaded: dict[str, str]
 
 
-def _raw_table(feed: str) -> str:
-    return wx.RAW_TABLE if feed == wx.FEED else raw_table(feed)
+# Feed -> raw table that `status` counts. Explicit, so a ledger feed with no table (dropped
+# from config, not migrated yet) shows unknown raw rows instead of crashing status.
+RAW_TABLES = {f: raw_table(f) for f in TLC_FEEDS} | {wx.FEED: wx.RAW_TABLE}
 
 
 def status(conn: duckdb.DuckDBPyConnection) -> StatusReport:
@@ -208,9 +226,9 @@ def status(conn: duckdb.DuckDBPyConnection) -> StatusReport:
         "FROM ops.ledger ORDER BY feed, month"
     ).fetchall()
     counts: dict[tuple[str, str], int] = {}
-    for feed in sorted({row[0] for row in ledger}):
+    for feed in sorted({row[0] for row in ledger} & RAW_TABLES.keys()):
         for month, n in conn.execute(
-            f"SELECT month, count(*) FROM {_raw_table(feed)} GROUP BY month"
+            f"SELECT month, count(*) FROM {RAW_TABLES[feed]} GROUP BY month"
         ).fetchall():
             counts[(feed, month)] = int(n)
     units = [

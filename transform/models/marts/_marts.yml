@@ -1,6 +1,6 @@
 models:
   - name: rides_weather_hourly
-    description: Citywide yellow rides and trip economics per NYC local hour, with that hour's weather.
+    description: Citywide valid taxi rides (yellow + green) and trip economics per NYC local hour, with that hour's weather.
     columns:
       - name: hour_local
         data_tests: [unique, not_null]
@@ -8,3 +8,17 @@ models:
         data_tests: [not_null]
       - name: tip_pct_card
         description: Tip / fare over card trips only (cash tips are not recorded).
+
+  - name: dq_summary
+    description: Per feed per month, trips, invalid trips and one count per DQ rule (<rule>_rows).
+    columns:
+      - name: invalid_pct
+        description: Share (0-1) of the month's trips with is_valid false.
+        data_tests:
+          - at_most:
+              name: invalid_pct_warn
+              arguments: {max_value: 0.02}
+              config: {severity: warn}
+          - at_most:
+              name: invalid_pct_error
+              arguments: {max_value: 0.10}

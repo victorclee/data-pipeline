@@ -80,16 +80,25 @@ def weather_doc(
 
 def yellow_parquet(tmp: Path) -> bytes:
     """Five valid yellow trips on 2024-01-15 as parquet bytes (TLC column names)."""
-    path = tmp / "y.parquet"
+    return _trips_parquet(tmp / "y.parquet", "tpep", 5)
+
+
+def green_parquet(tmp: Path) -> bytes:
+    """Three valid green trips on 2024-01-15 (lpep_* names, green-only trip_type)."""
+    return _trips_parquet(tmp / "g.parquet", "lpep", 3, ", 1::BIGINT AS trip_type")
+
+
+def _trips_parquet(path: Path, prefix: str, n: int, extra: str = "") -> bytes:
     duckdb.connect().execute(
         f"""COPY (
             SELECT 1::INTEGER AS VendorID,
-                   TIMESTAMP '2024-01-15 08:00' + to_minutes(range) AS tpep_pickup_datetime,
-                   TIMESTAMP '2024-01-15 08:20' + to_minutes(range) AS tpep_dropoff_datetime,
+                   TIMESTAMP '2024-01-15 08:00' + to_minutes(range) AS {prefix}_pickup_datetime,
+                   TIMESTAMP '2024-01-15 08:20' + to_minutes(range) AS {prefix}_dropoff_datetime,
                    2.0 AS trip_distance, 1::INTEGER AS PULocationID, 2::INTEGER AS DOLocationID,
                    10.0::DOUBLE AS fare_amount, 1::BIGINT AS payment_type,
-                   2.0::DOUBLE AS tip_amount, 12.0::DOUBLE AS total_amount
-            FROM range(5)
+                   2.0::DOUBLE AS tip_amount, 12.0::DOUBLE AS total_amount,
+                   1::BIGINT AS passenger_count{extra}
+            FROM range({n})
         ) TO '{path}' (FORMAT parquet)"""
     )
     return path.read_bytes()

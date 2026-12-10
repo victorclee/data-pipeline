@@ -16,3 +16,7 @@ models:
     marts:
       +schema: marts
       +materialized: table
+
+vars:
+  # TLC feeds unioned in staging. Each needs a raw.<feed>_trips table (Python migrations).
+  tlc_feeds: [yellow, green]

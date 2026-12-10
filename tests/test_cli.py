@@ -9,7 +9,7 @@ import duckdb
 import httpx
 import pytest
 import respx
-from conftest import weather_doc, yellow_parquet
+from conftest import green_parquet, weather_doc, yellow_parquet
 from typer.testing import CliRunner
 
 from tlc_weather import core, db
@@ -36,14 +36,19 @@ def http() -> Iterator[respx.MockRouter]:
 
 
 def _publish_all(http: respx.MockRouter, tmp: Path, yellow: bytes | None = None) -> respx.Route:
-    body = yellow if yellow is not None else yellow_parquet(tmp)
-    url = TlcSource("yellow", httpx.Client()).url("2024-01")
-    http.head(url).respond(200, headers={"ETag": '"v1"', "Content-Length": str(len(body))})
-    get = http.get(url).respond(200, content=body)
+    """Yellow (`yellow` overrides its body), green, weather 2024-01/02. Returns yellow's GET."""
+    routes = {}
+    for feed, body in (
+        ("green", green_parquet(tmp)),
+        ("yellow", yellow if yellow is not None else yellow_parquet(tmp)),
+    ):
+        url = TlcSource(feed, httpx.Client()).url("2024-01")
+        http.head(url).respond(200, headers={"ETag": '"v1"', "Content-Length": str(len(body))})
+        routes[feed] = http.get(url).respond(200, content=body)
     om = OpenMeteoSource(httpx.Client())
     for m in ("2024-01", "2024-02"):
         http.get(om.url(m)).respond(200, content=json.dumps(weather_doc(m)).encode())
-    return get
+    return routes["yellow"]
 
 
 def _args(tmp: Path, *extra: str) -> list[str]:
@@ -80,8 +85,9 @@ def test_run_end_to_end_exit_0(tmp_path: Path, http: respx.MockRouter) -> None:
 
     assert result.exit_code == 0, result.output
     assert _line(result.output, "yellow", "2024-01", "loaded")
+    assert _line(result.output, "green", "2024-01", "loaded")
     assert _q(tmp_path, "SELECT status, git_sha IS NOT NULL FROM ops.runs") == [("ok", True)]
-    assert _q(tmp_path, "SELECT sum(rides) FROM marts.rides_weather_hourly") == [(5,)]
+    assert _q(tmp_path, "SELECT sum(rides) FROM marts.rides_weather_hourly") == [(5 + 3,)]
     assert _q(
         tmp_path, "SELECT feed, month, status FROM ops.stage_metrics WHERE stage = 'transform'"
     ) == [("dbt", "2024-01", "ok")]
@@ -167,5 +173,6 @@ def test_status_shows_units_raw_rows_and_runs(tmp_path: Path, http: respx.MockRo
     out = result.output
     assert _line(out, "yellow", "2024-01", "loaded", "5")
     assert _line(out, "weather", "2024-02", "loaded", "696")
-    assert "latest loaded: weather 2024-02, yellow 2024-01" in out
+    assert _line(out, "green", "2024-01", "loaded", "3")
+    assert "latest loaded: green 2024-01, weather 2024-02, yellow 2024-01" in out
     assert "ok" in out.split("recent runs")[1]

@@ -1,8 +1,17 @@
 models:
-  - name: stg_yellow_trips
-    description: Yellow trips with derived duration and card flag.
+  - name: stg_trips
+    description: >
+      Trips from every TLC feed (var tlc_feeds) with duration, card flag, one boolean per DQ
+      rule and is_valid. Rule names, SQL and descriptions live in macros/dq_rules.sql.
     columns:
-      - name: pickup_at
+      - name: feed
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: "{{ var('tlc_feeds') }}"
+      - name: is_valid
+        description: False if any rule with invalidates=true is flagged.
         data_tests: [not_null]
 
   - name: stg_weather_hourly

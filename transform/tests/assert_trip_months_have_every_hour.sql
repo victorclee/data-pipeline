@@ -8,7 +8,7 @@ with bounds as (
         timezone('America/New_York', strptime(month || '-01', '%Y-%m-%d')) as starts_at,
         timezone('America/New_York', strptime(month || '-01', '%Y-%m-%d') + interval 1 month)
             as ends_at
-    from (select distinct month from {{ ref('stg_yellow_trips') }})
+    from (select distinct month from {{ ref('stg_trips') }})
 ),
 
 expected as (

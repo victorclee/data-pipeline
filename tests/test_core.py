@@ -10,7 +10,7 @@ import duckdb
 import httpx
 import pytest
 import respx
-from conftest import weather_doc, yellow_parquet
+from conftest import green_parquet, weather_doc, yellow_parquet
 from fsspec.implementations.local import LocalFileSystem
 
 from tlc_weather import core, db
@@ -20,7 +20,7 @@ from tlc_weather.tlc_source import TlcSource
 from tlc_weather.weather_source import OpenMeteoSource
 
 REPO = Path(__file__).resolve().parents[1]
-YELLOW = load_contract(REPO / "contracts" / "yellow.yaml")
+CONTRACTS = {f: load_contract(REPO / "contracts" / f"{f}.yaml") for f in ("yellow", "green")}
 TLC = "https://tlc.example/trip-data"
 OM = "https://om.example/v1/archive"
 
@@ -35,14 +35,19 @@ class Env:
     def warehouse(self) -> Path:
         return self.tmp / "warehouse.duckdb"
 
-    def tlc(self) -> TlcSource:
-        return TlcSource("yellow", httpx.Client(), base_url=TLC)
+    def tlc(self, feed: str = "yellow") -> TlcSource:
+        return TlcSource(feed, httpx.Client(), base_url=TLC)
 
     def weather(self) -> OpenMeteoSource:
         return OpenMeteoSource(httpx.Client(), today=lambda: self.today, base_url=OM)
 
     def publish_yellow(self, body: bytes) -> respx.Route:
-        url = self.tlc().url("2024-01")
+        """Yellow 2024-01 with `body`; green 2024-01 valid unless published otherwise."""
+        self.publish("green", green_parquet(self.tmp))
+        return self.publish("yellow", body)
+
+    def publish(self, feed: str, body: bytes) -> respx.Route:
+        url = self.tlc(feed).url("2024-01")
         headers = {"ETag": '"v1"', "Content-Length": str(len(body))}
         self.http.head(url).respond(200, headers=headers)
         return self.http.get(url).respond(200, content=body)
@@ -59,8 +64,7 @@ class Env:
                 "2024-01",
                 run_id,
                 raw_root=str(self.tmp / "raw"),
-                contract=YELLOW,
-                tlc=self.tlc(),
+                tlc=[core.TlcFeed(CONTRACTS[f], self.tlc(f)) for f in ("yellow", "green")],
                 weather=self.weather(),
                 fs=LocalFileSystem(),
             )
@@ -85,7 +89,7 @@ def _by_unit(results: list[core.UnitResult]) -> dict[tuple[str, str], Status | N
     return {(r.feed, r.month): r.status for r in results}
 
 
-def test_run_month_loads_yellow_and_weather_m_and_m_plus_1(env: Env) -> None:
+def test_run_month_loads_yellow_green_and_weather_m_and_m_plus_1(env: Env) -> None:
     env.publish_yellow(yellow_parquet(env.tmp))
     env.publish_weather("2024-01")
     env.publish_weather("2024-02")
@@ -94,11 +98,13 @@ def test_run_month_loads_yellow_and_weather_m_and_m_plus_1(env: Env) -> None:
 
     assert _by_unit(results) == {
         ("yellow", "2024-01"): Status.LOADED,
+        ("green", "2024-01"): Status.LOADED,
         ("weather", "2024-01"): Status.LOADED,
         ("weather", "2024-02"): Status.LOADED,
     }
     assert not any(r.failed for r in results)
     assert env.query("SELECT count(*) FROM raw.yellow_trips") == [(5,)]
+    assert env.query("SELECT count(*), any_value(trip_type) FROM raw.green_trips") == [(3, 1)]
     assert env.query("SELECT count(*) FROM raw.weather_hourly") == [(31 * 24 + 29 * 24,)]
 
 
@@ -128,6 +134,7 @@ def test_next_month_weather_not_published_is_not_a_failure(env: Env) -> None:
 
 def test_discovery_error_is_contained_and_run_continues(env: Env) -> None:
     env.http.head(env.tlc().url("2024-01")).mock(side_effect=httpx.ConnectError("down"))
+    env.publish("green", green_parquet(env.tmp))
     env.publish_weather("2024-01")
     env.publish_weather("2024-02")
 
@@ -137,6 +144,7 @@ def test_discovery_error_is_contained_and_run_continues(env: Env) -> None:
     assert yellow.failed
     assert yellow.error is not None and "ConnectError" in yellow.error
     assert _by_unit(results)[("weather", "2024-01")] is Status.LOADED
+    assert _by_unit(results)[("green", "2024-01")] is Status.LOADED  # other feeds still run
     assert env.query(
         "SELECT status FROM ops.stage_metrics WHERE feed = 'yellow' AND stage = 'ingest'"
     ) == [("error",)]
@@ -178,8 +186,28 @@ def test_status_reports_ledger_and_raw_counts(env: Env) -> None:
         ("weather", "2024-01"): (Status.LOADED, 744),
         ("weather", "2024-02"): (Status.LOADED, 696),
         ("yellow", "2024-01"): (Status.LOADED, 5),
+        ("green", "2024-01"): (Status.LOADED, 3),
     }
-    assert report.latest_loaded == {"weather": "2024-02", "yellow": "2024-01"}
+    assert report.latest_loaded == {"green": "2024-01", "weather": "2024-02", "yellow": "2024-01"}
+
+
+def test_status_survives_ledger_feed_without_raw_table(tmp_path: Path) -> None:
+    """E.g. a feed dropped from config or not migrated yet: show it, raw rows unknown."""
+    conn = db.connect(str(tmp_path / "w.duckdb"))
+    conn.execute(
+        "INSERT INTO ops.ledger (feed, month, status, source_url, run_id) "
+        "VALUES ('fhvhv', '2024-01', 'failed', 'u', 'r')"
+    )
+
+    [unit] = core.status(conn).units
+    conn.close()
+
+    assert (unit.feed, unit.status, unit.raw_rows) == ("fhvhv", Status.FAILED, None)
+
+
+def test_tlc_feed_rejects_contract_source_mismatch() -> None:
+    with pytest.raises(ValueError, match="does not match"):
+        core.TlcFeed(CONTRACTS["green"], TlcSource("yellow", httpx.Client()))
 
 
 def test_transform_builds_mart(env: Env) -> None:
@@ -191,7 +219,7 @@ def test_transform_builds_mart(env: Env) -> None:
     assert core.transform(env.warehouse, REPO / "transform", env.tmp / "dbt") is True
 
     [(rides, hours)] = env.query("SELECT sum(rides), count(*) FROM marts.rides_weather_hourly")
-    assert (rides, hours) == (5, 31 * 24)  # full January incl. last 5 local hours from Feb file
+    assert (rides, hours) == (5 + 3, 31 * 24)  # full January incl. last 5 local hours from Feb file
 
 
 def _locked(*args: object, **kwargs: object) -> duckdb.DuckDBPyConnection:
@@ -221,3 +249,15 @@ def test_transform_exception_survives_unwritable_metric(
 
     with pytest.raises(KeyboardInterrupt):
         core.run_transform(tmp_path / "w.duckdb", tmp_path, tmp_path, run_id="r", month="2024-01")
+
+
+def test_transform_relative_work_dir_is_relative_to_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dbt resolves relative paths against the project dir; artifacts must land under cwd."""
+    db.connect(str(tmp_path / "w.duckdb")).close()
+    monkeypatch.chdir(tmp_path)
+
+    core.transform(tmp_path / "w.duckdb", REPO / "transform", Path("logs/dbt"))
+
+    assert (tmp_path / "logs/dbt/target/run_results.json").exists()

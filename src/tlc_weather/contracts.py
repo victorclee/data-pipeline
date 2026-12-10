@@ -20,6 +20,9 @@ _FAMILY_PATTERNS: dict[str, re.Pattern[str]] = {
     "string": re.compile(r"^VARCHAR$"),
 }
 TYPES = frozenset({*_FAMILY_PATTERNS, "number"})
+# DuckDB's type for a parquet column with no values at all (e.g. green ehail_fee 2020-2022).
+# Fine for an optional column (it casts to NULL); a required one is still an error.
+ALL_NULL = '"NULL"'
 
 
 def type_matches(family: str, duck_type: str) -> bool:
@@ -80,6 +83,8 @@ def check_schema(contract: Contract, actual: dict[str, str]) -> SchemaCheck:
                 result.errors.append(f"missing required column: {name}")
             continue
         result.mapping[name] = source
+        if actual[source] == ALL_NULL and not spec.required:
+            continue
         if not type_matches(spec.type, actual[source]):
             result.errors.append(f"{name}: expected {spec.type}, got {actual[source]}")
     matched = set(result.mapping.values())

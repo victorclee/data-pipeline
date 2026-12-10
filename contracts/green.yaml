@@ -1,0 +1,26 @@
+# Green (street-hail) taxi trip records. Same canonical names as yellow where columns match;
+# green adds ehail_fee and trip_type and has no airport_fee.
+# Types are families: int, float, number (int or float), timestamp, string.
+# Required = needed by the hourly mart. Names match case-insensitively.
+feed: green
+columns:
+  vendor_id:             {type: int, aliases: [VendorID]}
+  pickup_at:             {type: timestamp, required: true, aliases: [lpep_pickup_datetime]}
+  dropoff_at:            {type: timestamp, required: true, aliases: [lpep_dropoff_datetime]}
+  passenger_count:       {type: number}
+  trip_distance:         {type: float, required: true}
+  ratecode_id:           {type: number, aliases: [RatecodeID]}
+  store_and_fwd_flag:    {type: string}
+  pu_location_id:        {type: int, required: true, aliases: [PULocationID]}
+  do_location_id:        {type: int, required: true, aliases: [DOLocationID]}
+  payment_type:          {type: number}
+  fare_amount:           {type: float, required: true}
+  extra:                 {type: float}
+  mta_tax:               {type: float}
+  tip_amount:            {type: float}
+  tolls_amount:          {type: float}
+  ehail_fee:             {type: float}
+  improvement_surcharge: {type: float}
+  total_amount:          {type: float, required: true}
+  trip_type:             {type: number}
+  congestion_surcharge:  {type: float}
