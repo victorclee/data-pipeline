@@ -1,4 +1,5 @@
 import hashlib
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -36,6 +37,29 @@ def test_unpublished_month_returns_none(source: TlcSource, status: int) -> None:
     respx.head(source.url("2099-01")).respond(status)
 
     assert source.remote_meta("2099-01") is None
+
+
+@pytest.mark.parametrize(
+    ("today", "unpublished"),
+    [
+        (date(2024, 4, 30), True),  # Jan within the publish window (TLC lags ~2 months)
+        (date(2024, 5, 1), False),  # Jan should be out by now: 403 is a block, not a lag
+    ],
+)
+@pytest.mark.parametrize("status", [403, 404])
+@respx.mock
+def test_missing_old_month_is_an_error_not_unpublished(
+    status: int, today: date, unpublished: bool
+) -> None:
+    """The CDN answers 403 when it throttles too; an old month must fail, not be skipped."""
+    source = TlcSource("yellow", httpx.Client(), base_url=BASE, today=lambda: today)
+    respx.head(source.url("2024-01")).respond(status)
+
+    if unpublished:
+        assert source.remote_meta("2024-01") is None
+    else:
+        with pytest.raises(httpx.HTTPStatusError):
+            source.remote_meta("2024-01")
 
 
 @respx.mock

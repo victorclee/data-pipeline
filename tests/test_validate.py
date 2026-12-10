@@ -88,17 +88,17 @@ def test_conforming_file_is_validated(env: Env) -> None:
 
 
 def test_unknown_column_warns_but_validates(env: Env) -> None:
-    env.downloaded(f"SELECT *, 1.0 AS cbd_congestion_fee FROM ({GOOD_SELECT})")
+    env.downloaded(f"SELECT *, 'app' AS request_source FROM ({GOOD_SELECT})")
 
     with capture_logs() as logs:
         assert env.run() is Status.VALIDATED
 
     [warn] = [e for e in logs if e["log_level"] == "warning"]
     assert warn["event"] == "schema_drift"
-    assert warn["columns"] == ["cbd_congestion_fee"]
+    assert warn["columns"] == ["request_source"]
     assert (warn["feed"], warn["month"]) == ("yellow", MONTH)
     entry = env.entry("yellow", MONTH)
-    assert entry.note == "schema_drift: cbd_congestion_fee"
+    assert entry.note == "schema_drift: request_source"
 
 
 def test_missing_required_column_fails_with_reason(env: Env) -> None:

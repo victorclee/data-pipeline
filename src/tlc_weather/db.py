@@ -130,6 +130,14 @@ MIGRATIONS: list[str] = [
         _source_file VARCHAR
     );
     """,
+    # 6: yellow congestion pricing fee (Manhattan CBD, from 2025-01; NULL before)
+    """
+    ALTER TABLE raw.yellow_trips ADD COLUMN cbd_congestion_fee DOUBLE;
+    """,
+    # 7: same fee on green
+    """
+    ALTER TABLE raw.green_trips ADD COLUMN cbd_congestion_fee DOUBLE;
+    """,
 ]
 
 _BOOKKEEPING = """

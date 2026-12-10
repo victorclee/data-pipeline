@@ -22,3 +22,4 @@ columns:
   total_amount:          {type: float, required: true}
   congestion_surcharge:  {type: float}
   airport_fee:           {type: float}
+  cbd_congestion_fee:    {type: float}  # Manhattan congestion pricing, from 2025-01

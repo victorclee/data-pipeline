@@ -37,18 +37,34 @@ def http() -> Iterator[respx.MockRouter]:
 
 def _publish_all(http: respx.MockRouter, tmp: Path, yellow: bytes | None = None) -> respx.Route:
     """Yellow (`yellow` overrides its body), green, weather 2024-01/02. Returns yellow's GET."""
+    routes = _publish_month(http, tmp, "2024-01", yellow)
+    _publish_weather(http, "2024-02")
+    return routes["yellow"]
+
+
+def _publish_month(
+    http: respx.MockRouter, tmp: Path, month: str, yellow: bytes | None = None
+) -> dict[str, respx.Route]:
+    """Yellow + green trip files and weather for `month`. Returns GET routes by feed."""
     routes = {}
     for feed, body in (
-        ("green", green_parquet(tmp)),
-        ("yellow", yellow if yellow is not None else yellow_parquet(tmp)),
+        ("green", green_parquet(tmp, month)),
+        ("yellow", yellow if yellow is not None else yellow_parquet(tmp, month)),
     ):
-        url = TlcSource(feed, httpx.Client()).url("2024-01")
+        url = TlcSource(feed, httpx.Client()).url(month)
         http.head(url).respond(200, headers={"ETag": '"v1"', "Content-Length": str(len(body))})
         routes[feed] = http.get(url).respond(200, content=body)
-    om = OpenMeteoSource(httpx.Client())
-    for m in ("2024-01", "2024-02"):
-        http.get(om.url(m)).respond(200, content=json.dumps(weather_doc(m)).encode())
-    return routes["yellow"]
+    routes["weather"] = _publish_weather(http, month)
+    return routes
+
+
+def _publish_weather(http: respx.MockRouter, month: str) -> respx.Route:
+    url = OpenMeteoSource(httpx.Client()).url(month)
+    return http.get(url).respond(200, content=json.dumps(weather_doc(month)).encode())
+
+
+def _paths(tmp: Path) -> list[str]:
+    return _args(tmp)[1:]
 
 
 def _args(tmp: Path, *extra: str) -> list[str]:
@@ -63,6 +79,8 @@ def _args(tmp: Path, *extra: str) -> list[str]:
         str(tmp / "logs"),
         "--project-dir",
         str(REPO),
+        "--request-interval",
+        "0",
     ]
 
 
@@ -176,3 +194,67 @@ def test_status_shows_units_raw_rows_and_runs(tmp_path: Path, http: respx.MockRo
     assert _line(out, "green", "2024-01", "loaded", "3")
     assert "latest loaded: green 2024-01, weather 2024-02, yellow 2024-01" in out
     assert "ok" in out.split("recent runs")[1]
+
+
+def test_backfill_loads_every_month_then_builds_once(
+    tmp_path: Path, http: respx.MockRouter
+) -> None:
+    routes = {m: _publish_month(http, tmp_path, m) for m in ("2024-01", "2024-02", "2024-03")}
+
+    result = runner.invoke(
+        app, ["backfill", "--from", "2024-01", "--to", "2024-02", *_paths(tmp_path)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _q(tmp_path, "SELECT month, count(*) FROM raw.yellow_trips GROUP BY 1 ORDER BY 1") == [
+        ("2024-01", 5),
+        ("2024-02", 5),
+    ]
+    assert routes["2024-02"]["weather"].call_count == 1  # Jan's M+1, then skipped as Feb's M
+    assert _q(
+        tmp_path, "SELECT month, status FROM ops.stage_metrics WHERE stage = 'transform'"
+    ) == [("2024-01..2024-02", "ok")]
+    assert _q(tmp_path, "SELECT command, status FROM ops.runs") == [
+        ("backfill --from 2024-01 --to 2024-02", "ok")
+    ]
+    assert _q(tmp_path, "SELECT sum(rides) FROM marts.rides_weather_hourly") == [(2 * (5 + 3),)]
+
+
+def test_backfill_is_resumable(tmp_path: Path, http: respx.MockRouter) -> None:
+    """A rerun after a crash or a partial backfill downloads only what is not loaded."""
+    routes = {m: _publish_month(http, tmp_path, m) for m in ("2024-01", "2024-02", "2024-03")}
+    args = ["--to", "2024-02", "--skip-transform", *_paths(tmp_path)]
+    runner.invoke(app, ["backfill", "--from", "2024-02", *args])
+
+    result = runner.invoke(app, ["backfill", "--from", "2024-01", *args])
+
+    assert result.exit_code == 0, result.output
+    assert routes["2024-01"]["yellow"].call_count == 1
+    assert routes["2024-02"]["yellow"].call_count == 1  # loaded by the first run, not again
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "message"),
+    [
+        ("2024-02", "2024-01", "after"),
+        ("2024-13", "2024-01", "YYYY-MM"),
+        ("2024-01", "x", "YYYY-MM"),
+    ],
+)
+def test_backfill_rejects_bad_range(tmp_path: Path, start: str, end: str, message: str) -> None:
+    result = runner.invoke(app, ["backfill", "--from", start, "--to", end, *_paths(tmp_path)])
+
+    assert result.exit_code == 2
+    assert message in result.output
+    assert not (tmp_path / "warehouse.duckdb").exists()
+
+
+def test_negative_request_interval_is_a_usage_error(tmp_path: Path) -> None:
+    args = [
+        a for a in _args(tmp_path, "--month", "2024-01") if a not in ("--request-interval", "0")
+    ]
+
+    result = runner.invoke(app, [*args, "--request-interval", "-1"])
+
+    assert result.exit_code == 2
+    assert not (tmp_path / "warehouse.duckdb").exists()

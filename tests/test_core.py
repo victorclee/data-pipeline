@@ -46,9 +46,9 @@ class Env:
         self.publish("green", green_parquet(self.tmp))
         return self.publish("yellow", body)
 
-    def publish(self, feed: str, body: bytes) -> respx.Route:
+    def publish(self, feed: str, body: bytes, etag: str = '"v1"') -> respx.Route:
         url = self.tlc(feed).url("2024-01")
-        headers = {"ETag": '"v1"', "Content-Length": str(len(body))}
+        headers = {"ETag": etag, "Content-Length": str(len(body))}
         self.http.head(url).respond(200, headers=headers)
         return self.http.get(url).respond(200, content=body)
 
@@ -118,6 +118,40 @@ def test_rerun_is_a_no_op(env: Env) -> None:
 
     assert set(_by_unit(results).values()) == {Status.LOADED}
     assert (get_yellow.call_count, get_jan.call_count) == (1, 1)
+    assert env.query("SELECT count(*) FROM raw.yellow_trips") == [(5,)]
+
+
+def test_republished_month_replaces_raw(env: Env) -> None:
+    """TLC re-issues a month (new ETag): the next run downloads it and replaces the rows."""
+    env.publish_yellow(yellow_parquet(env.tmp))
+    env.publish_weather("2024-01")
+    env.publish_weather("2024-02")
+    env.run("r1")
+    env.publish("yellow", yellow_parquet(env.tmp, n=2), etag='"v2"')
+
+    results = env.run("r2")
+
+    assert _by_unit(results)[("yellow", "2024-01")] is Status.LOADED
+    assert env.query("SELECT count(*), any_value(_run_id) FROM raw.yellow_trips") == [(2, "r2")]
+    assert env.query("SELECT etag FROM ops.ledger WHERE feed = 'yellow'") == [('"v2"',)]
+
+
+def test_failed_month_succeeds_on_next_run(env: Env) -> None:
+    get = env.publish_yellow(yellow_parquet(env.tmp))
+    get.mock(
+        side_effect=[httpx.ReadError("reset"), httpx.Response(200, content=yellow_parquet(env.tmp))]
+    )
+    env.publish_weather("2024-01")
+    env.publish_weather("2024-02")
+    first = env.run("r1")
+
+    second = env.run("r2")
+
+    assert _by_unit(first)[("yellow", "2024-01")] is Status.FAILED
+    assert _by_unit(second)[("yellow", "2024-01")] is Status.LOADED
+    assert env.query("SELECT status, attempts, error FROM ops.ledger WHERE feed = 'yellow'") == [
+        ("loaded", 1, None)
+    ]
     assert env.query("SELECT count(*) FROM raw.yellow_trips") == [(5,)]
 
 

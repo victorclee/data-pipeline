@@ -16,7 +16,7 @@ Portfolio / learning project. How the pipeline is built is the point: idempotent
 | 2 | Run location | Local now, cloud later. Downloads write through `fsspec` (`file://` now, `s3://` later). Validate/load still read local paths (DuckDB, `pathlib`); going to S3 also needs DuckDB `httpfs` + credentials there |
 | 3 | Stack | Python 3.12 + `uv` + DuckDB. Python owns ingestion, dbt-duckdb owns transforms |
 | 4 | TLC feeds | Yellow + green. Feeds are config, so FHVHV later is a one-PR demo (plus a column mapping in `stg_trips`, see "Data quality") |
-| 5 | History | 2019-01 onward (start month in config). Discover available months; TLC lags ~2 months |
+| 5 | History | 2019-01 onward via `pipeline backfill --from --to`. TLC lags ~2 months: a 403/404 inside the publish window means "not out yet", outside it a failure |
 | 6 | Mart | Trip volume + economics (avg fare, tip %, duration, speed), citywide hourly + daily rollup. Zone lookup as a dbt seed (pickup borough dim), no zone-level weather claims. Tip % is card-only |
 | 7 | Weather | Open-Meteo historical archive (ERA5), Central Park (40.78, -73.97), hourly `temperature_2m`, `precipitation`, `rain`, `snowfall`, `wind_speed_10m`, `weather_code`. Fetched per month in UTC (`timezone=GMT`); NYC local time + DST handled in dbt staging. Raw JSON saved before parsing. No ETag: a month is published once month end + 5 days (archive lag) has passed. A loaded month is not refetched, though recent archive data is preliminary (ERA5T) and Open-Meteo revises it slightly over the following months; a forced refetch is a later option. Validate checks variables, hour count, hourly sequence, units and timezone; nulls become a ledger note. API snaps to the ERA5 grid cell (≈40.81, -74.02), stored as `grid_latitude/longitude` |
 | 8 | Ledger | DuckDB table, one row per (feed, month). See "Ledger" below |
@@ -62,6 +62,8 @@ Idempotency:
 - Download to a temp path, then atomic rename. No partial files.
 - Downloaded size must equal the HEAD `Content-Length`; a mismatch means the file changed upstream mid-run, so the month fails and retries next run. The check runs before the rename, so a previous good file is kept. Accepted risk: it compares decoded bytes with HEAD's on-the-wire size, so a gzip-encoded response would always mismatch; the TLC CDN serves parquet uncompressed even when asked for gzip.
 - A crash after `downloaded` (before `loaded`) re-downloads on the next run: correct, just wasteful.
+- Not published vs blocked: the TLC CDN answers 403 both for a month that is not out yet and when CloudFront blocks a client (seen after ~300 fast requests: every file 403 with a `text/html` CloudFront error page; a genuinely unpublished month answers 403 `application/xml`). So 403/404 means "not published" only while `today` < month start + 4 months (`tlc_source.PUBLISH_WINDOW_MONTHS`); for an older month it raises, the unit is reported as an error and the run exits 1. No ledger row is written then (the HEAD failed before register), so the next run simply retries.
+- HTTP goes through `polite.PoliteTransport`: at least 0.5 s between requests (`--request-interval`), and 429 / 5xx / connection errors retry up to 4 times with exponential backoff or the server's `Retry-After` (capped at 60 s). 403/404 are not retried; the source decides what they mean.
 - Any network/IO error after the ledger row is registered marks it `failed` with the error and counts the attempt, never leaves it silently `pending`.
 - Weather load re-runs `check_weather` before inserting (the file may have changed since validate), so other errors there are bugs and crash.
 - Load transactions roll back on any error, not only DuckDB ones, so one bad month never leaves the shared connection stuck in an open transaction.
@@ -82,6 +84,7 @@ Types are families, not exact DuckDB types: `int`, `float`, `number` (int or flo
 - Unknown new column: load it into raw's `_extra` JSON column, log a `schema_drift` warning, note it in the ledger. Promote it to a real column via contract + migration.
 - Raw column types: `int` → BIGINT, `float`/`number` → DOUBLE, `timestamp` → TIMESTAMP, `string` → VARCHAR. Absent optional columns load as NULL.
 - Required column missing or uncastable: file → `failed` with reason. Other months continue.
+- Footer survey (2026-12-09, all published months from 2019-01): yellow 2019-01..2026-10 (94 months, ~346M trips) all pass the contract; green passes 2019-01..2023-08 (later months not reached: the CDN blocked the survey). Drift seen: int ↔ double flips each year (type families cover them), all-null `airport_fee` / `ehail_fee`, new `cbd_congestion_fee` in yellow and green (2025-01+, Manhattan congestion pricing: promoted to a real column in both, migrations 6 + 7) and yellow `request_source` (2026-06+, left in `_extra`). Green 2023-09+ was not surveyed in full (the CDN blocked the survey); green 2025-06 checked by hand passes.
 - A column with no values at all has DuckDB type `"NULL"` (green `ehail_fee` 2020–2022). Accepted for optional columns (loads NULL), an error for required ones.
 
 ## Transforms (dbt)
@@ -98,6 +101,7 @@ Types are families, not exact DuckDB types: `int`, `float`, `number` (int or flo
 `cli.py` (typer) is a thin shell over `core.py` (plain functions: `run_month`, `transform` / `run_transform` (+ its metric row), `status`).
 
 - `pipeline run --month M`: rejects anything but `YYYY-MM` as a usage error before touching the warehouse; ingest → validate → load each TLC feed M (`core.TLC_FEEDS`: yellow, green) and weather M **and M+1** (the last 5 local hours of M come from M+1's UTC file); then `dbt build` (`--skip-transform` to stop at raw). Each feed/month is an independent unit: network/IO/DB errors (`httpx.HTTPError`, `OSError`, `duckdb.Error`) are logged and reported for that unit and the others still run; anything else is a bug and crashes loudly. A crashing stage still writes an `error` row to `ops.stage_metrics`. One `ops.runs` row per invocation (`running` → `ok` / `failed` / `error`, git SHA, error summary). Any exception, including Ctrl-C during `dbt build`, marks the run `error` before it propagates.
+- `pipeline backfill --from A --to B`: every month A..B through the same per-month steps as `run`, then **one** `dbt build` (its `transform` metric row has month `A..B`). One `ops.runs` row. Resumable: loaded months are skipped by the ledger (a HEAD each), weather M+1 of one month is the next month's M and loads once. Reversed or malformed range is a usage error (exit 2) before touching the warehouse.
 - `pipeline status`: ledger per feed/month with raw row counts read from the raw tables (explicit feed → table map; a ledger feed with no raw table shows blank rows instead of crashing) (the truth; the ledger reflects the latest attempt), attempts, error/note, latest loaded month per feed, recent runs. Offline: it does not probe upstream, so "lag vs upstream" is left to the scheduled Action (slice 4).
 - Paths default to the current directory (`data/`, `warehouse.duckdb`, `logs/`, `contracts/`, `transform/`), all overridable.
 
@@ -188,3 +192,4 @@ Reviewed against the GoF catalog. Most variation here is small, so plain Python 
 - **Not Chain of Responsibility**: contract checks are plain functions (`check_schema`, `check_weather`) that collect every error into a list, so one failure report shows all problems.
 - **Not Observer (yet)**: `notify()` is one function. It becomes a list of sinks only when a second sink (webhook) actually arrives.
 - **Adapter already exists**: `fsspec` is the storage adapter. No wrapper class of our own.
+- **Decorator**: `PoliteTransport` wraps httpx's transport with the same interface and adds spacing + retries, so `TlcSource` / `OpenMeteoSource` stay unaware of throttling.

@@ -143,13 +143,21 @@ def test_all_null_optional_column_loads_null(env: Env) -> None:
     assert env.rows("SELECT congestion_surcharge FROM raw.yellow_trips") == [(None,)]
 
 
-def test_unknown_columns_go_to_extra_json(env: Env) -> None:
+def test_congestion_fee_is_a_column_not_extra(env: Env) -> None:
     env.validated(trips(1, extra_cols=", 0.75::DOUBLE AS cbd_congestion_fee"))
 
     env.run()
 
+    assert env.rows("SELECT cbd_congestion_fee, _extra FROM raw.yellow_trips") == [(0.75, None)]
+
+
+def test_unknown_columns_go_to_extra_json(env: Env) -> None:
+    env.validated(trips(1, extra_cols=", 'app'::VARCHAR AS request_source"))
+
+    env.run()
+
     [(extra,)] = env.rows("SELECT _extra FROM raw.yellow_trips")
-    assert json.loads(str(extra)) == {"cbd_congestion_fee": 0.75}
+    assert json.loads(str(extra)) == {"request_source": "app"}
 
 
 def test_no_unknown_columns_means_null_extra(env: Env) -> None:
