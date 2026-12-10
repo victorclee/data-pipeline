@@ -10,9 +10,9 @@ trips as (
     select
         date_trunc('hour', pickup_at) as hour_local,
         count(*) as rides,
-        avg(fare_amount) as avg_fare,
-        sum(tip_amount) filter (where is_card)
-            / nullif(sum(fare_amount) filter (where is_card), 0) as tip_pct_card,
+        avg(fare_amount) filter (where is_fare_valid) as avg_fare,
+        sum(tip_amount) filter (where is_card and is_fare_valid)
+            / nullif(sum(fare_amount) filter (where is_card and is_fare_valid), 0) as tip_pct_card,
         avg(duration_min) as avg_duration_min,
         sum(trip_distance) filter (where duration_min > 0)
             / nullif(sum(duration_min) filter (where duration_min > 0) / 60.0, 0) as avg_speed_mph

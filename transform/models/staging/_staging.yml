@@ -2,7 +2,8 @@ models:
   - name: stg_trips
     description: >
       Trips from every TLC feed (var tlc_feeds) with duration, card flag, one boolean per DQ
-      rule and is_valid. Rule names, SQL and descriptions live in macros/dq_rules.sql.
+      rule, is_valid and is_fare_valid. Rule names, SQL and descriptions live in
+      macros/dq_rules.sql.
     columns:
       - name: feed
         data_tests:
@@ -13,6 +14,14 @@ models:
       - name: is_valid
         description: False if any rule with invalidates=true is flagged.
         data_tests: [not_null]
+      - name: is_fare_valid
+        description: Fare is >= 0 and not half of a reversal pair (refunded), so fare stats use it.
+        data_tests: [not_null]
+
+  - name: stg_reversals
+    description: >
+      One row per reversal pair (a fare, then the same trip with the fare negated): the trip's
+      keys and the positive fare. A table so stg_trips joins it instead of self-joining.
 
   - name: stg_weather_hourly
     description: Weather per NYC local hour (DST-safe).
