@@ -2,9 +2,14 @@
 
 How the engineering skills should consume this repo's domain documentation when exploring the codebase.
 
-## Before exploring, read these
+## Always read first
 
-- **`docs/plan.md`**: the main design record for this repo (every design decision lives here; update it in the same PR as the code). Read it first.
+**`docs/plan.md`** is required: it holds every design decision for this repo. Read it before anything else. If it is missing, say so; don't proceed silently.
+
+Design decisions are recorded in `docs/plan.md`, in the same PR as the code. An ADR in `docs/adr/` is optional extra rationale for a decision already in `plan.md`, and must link back to the `plan.md` section. Never record a decision only in an ADR.
+
+## Before exploring, also read these
+
 - **`GLOSSARY.md`** at the repo root, or
 - **`GLOSSARY-MAP.md`** at the repo root if it exists: it points at one `GLOSSARY.md` per context. Read each one relevant to the topic.
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.

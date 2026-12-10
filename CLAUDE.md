@@ -26,4 +26,4 @@ Default five: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfi
 
 ### Domain docs
 
-Single-context: root `GLOSSARY.md` + `docs/adr/` (created lazily); `docs/plan.md` stays the main design record. See `docs/agents/domain.md`.
+Single-context: root `GLOSSARY.md` + `docs/adr/` (created lazily). Decisions still go in `docs/plan.md`; an ADR only adds rationale and links back. See `docs/agents/domain.md`.
