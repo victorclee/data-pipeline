@@ -15,7 +15,7 @@ Portfolio / learning project. How the pipeline is built is the point: idempotent
 | 1 | Goal | Portfolio / learning |
 | 2 | Run location | Local now, cloud later. Downloads write through `fsspec` (`file://` now, `s3://` later). Validate/load still read local paths (DuckDB, `pathlib`); going to S3 also needs DuckDB `httpfs` + credentials there |
 | 3 | Stack | Python 3.12 + `uv` + DuckDB. Python owns ingestion, dbt-duckdb owns transforms |
-| 4 | TLC feeds | Yellow + green. Feeds are config, so FHVHV later is a one-PR demo |
+| 4 | TLC feeds | Yellow + green. Feeds are config, so FHVHV later is a one-PR demo (plus a column mapping in `stg_trips`, see "Data quality") |
 | 5 | History | 2019-01 onward (start month in config). Discover available months; TLC lags ~2 months |
 | 6 | Mart | Trip volume + economics (avg fare, tip %, duration, speed), citywide hourly + daily rollup. Zone lookup as a dbt seed (pickup borough dim), no zone-level weather claims. Tip % is card-only |
 | 7 | Weather | Open-Meteo historical archive (ERA5), Central Park (40.78, -73.97), hourly `temperature_2m`, `precipitation`, `rain`, `snowfall`, `wind_speed_10m`, `weather_code`. Fetched per month in UTC (`timezone=GMT`); NYC local time + DST handled in dbt staging. Raw JSON saved before parsing. No ETag: a month is published once month end + 5 days (archive lag) has passed. A loaded month is not refetched, though recent archive data is preliminary (ERA5T) and Open-Meteo revises it slightly over the following months; a forced refetch is a later option. Validate checks variables, hour count, hourly sequence, units and timezone; nulls become a ledger note. API snaps to the ERA5 grid cell (≈40.81, -74.02), stored as `grid_latitude/longitude` |
@@ -82,6 +82,7 @@ Types are families, not exact DuckDB types: `int`, `float`, `number` (int or flo
 - Unknown new column: load it into raw's `_extra` JSON column, log a `schema_drift` warning, note it in the ledger. Promote it to a real column via contract + migration.
 - Raw column types: `int` → BIGINT, `float`/`number` → DOUBLE, `timestamp` → TIMESTAMP, `string` → VARCHAR. Absent optional columns load as NULL.
 - Required column missing or uncastable: file → `failed` with reason. Other months continue.
+- A column with no values at all has DuckDB type `"NULL"` (green `ehail_fee` 2020–2022). Accepted for optional columns (loads NULL), an error for required ones.
 
 ## Transforms (dbt)
 
@@ -102,7 +103,7 @@ Types are families, not exact DuckDB types: `int`, `float`, `number` (int or flo
 
 ## Data quality
 
-Rules are defined once in `transform/macros/dq_rules.sql` (name, SQL condition, description, `invalidates`). `stg_trips` adds one boolean per rule plus `is_valid`; `dq_summary` counts each. A NULL in a rule's column counts as flagged, so flags are never NULL.
+Rules are defined once in `transform/macros/dq_rules.sql` (name, SQL condition, `invalidates`); the table below is their documentation. `stg_trips` adds one boolean per rule plus `is_valid`; `dq_summary` counts each. A NULL in a rule's column counts as flagged, so flags are never NULL.
 
 | Rule | Condition | Invalidates |
 |---|---|---|
@@ -119,7 +120,11 @@ Marts use `is_valid` rows only. `marts.dq_summary`: one row per (feed, month) wi
 
 `assert_trip_months_have_every_feed` warns when a loaded trip month lacks a feed (e.g. green failed): citywide totals would silently shrink. Warn, not error, because the failed load already exits 1.
 
-Adding a TLC feed: `contracts/<feed>.yaml`, a `raw.<feed>_trips` migration, `core.TLC_FEEDS`, and the dbt var `tlc_feeds` (a test fails if the two lists differ).
+Accepted risks:
+- DST fall-back: TLC times are naive local, so a trip spanning the repeated 01:00 hour (e.g. 01:50 EDT → 01:10 EST) reads as `dropoff_before_pickup` and drops out of the mart. One hour a year, a handful of trips.
+- `invalid_pct_error` checks every loaded month, so one month over 10% fails every later `dbt build` (and run) until it is fixed: correct the rule, or delete the month from raw + ledger. Sampled green 2019–2024 months are 2.4–6.9% invalid; revisit in slice 3 when every month's rate is known.
+
+Adding a TLC feed: `contracts/<feed>.yaml`, a `raw.<feed>_trips` migration, `core.TLC_FEEDS`, and the dbt var `tlc_feeds` (a test fails if the two lists differ). `stg_trips` selects the shared yellow/green columns (`vendor_id`, `passenger_count`, `fare_amount`, `tip_amount`, `total_amount`, `payment_type`, …) from every feed, so a feed without them (FHVHV: `base_passenger_fare`, no `payment_type`) also needs a per-feed column mapping in `stg_trips`.
 
 ## Observability
 

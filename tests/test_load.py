@@ -136,6 +136,13 @@ def test_optional_column_absent_loads_null(env: Env) -> None:
     ]
 
 
+def test_all_null_optional_column_loads_null(env: Env) -> None:
+    env.validated(trips(1, extra_cols=", NULL AS congestion_surcharge"))
+
+    assert env.run() is Status.LOADED
+    assert env.rows("SELECT congestion_surcharge FROM raw.yellow_trips") == [(None,)]
+
+
 def test_unknown_columns_go_to_extra_json(env: Env) -> None:
     env.validated(trips(1, extra_cols=", 0.75::DOUBLE AS cbd_congestion_fee"))
 

@@ -138,3 +138,16 @@ def test_green_contract_matches_real_green_file() -> None:
 
     assert (result.errors, result.unknown) == ([], [])
     assert result.mapping["pickup_at"] == "lpep_pickup_datetime"
+
+
+def test_all_null_optional_column_is_accepted() -> None:
+    """Green 2020-04..2022-06 store an empty ehail_fee; DuckDB types it "NULL"."""
+    result = check_schema(CONTRACT, {**GOOD, "Airport_fee": '"NULL"'})
+
+    assert result.errors == []
+
+
+def test_all_null_required_column_fails() -> None:
+    result = check_schema(CONTRACT, {**GOOD, "fare_amount": '"NULL"'})
+
+    assert result.errors == ['fare_amount: expected float, got "NULL"']
