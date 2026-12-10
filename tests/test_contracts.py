@@ -104,3 +104,37 @@ def test_wrong_type_error_names_column_and_types() -> None:
     result = check_schema(CONTRACT, {**GOOD, "fare_amount": "VARCHAR"})
 
     assert result.errors == ["fare_amount: expected float, got VARCHAR"]
+
+
+# Schema of the real green_tripdata_2024-01.parquet footer (lpep_* names, ehail_fee, trip_type).
+GREEN_2024_01 = {
+    "VendorID": "INTEGER",
+    "lpep_pickup_datetime": "TIMESTAMP",
+    "lpep_dropoff_datetime": "TIMESTAMP",
+    "store_and_fwd_flag": "VARCHAR",
+    "RatecodeID": "BIGINT",
+    "PULocationID": "INTEGER",
+    "DOLocationID": "INTEGER",
+    "passenger_count": "BIGINT",
+    "trip_distance": "DOUBLE",
+    "fare_amount": "DOUBLE",
+    "extra": "DOUBLE",
+    "mta_tax": "DOUBLE",
+    "tip_amount": "DOUBLE",
+    "tolls_amount": "DOUBLE",
+    "ehail_fee": "DOUBLE",
+    "improvement_surcharge": "DOUBLE",
+    "total_amount": "DOUBLE",
+    "payment_type": "BIGINT",
+    "trip_type": "BIGINT",
+    "congestion_surcharge": "DOUBLE",
+}
+
+
+def test_green_contract_matches_real_green_file() -> None:
+    green = load_contract(Path(__file__).resolve().parents[1] / "contracts" / "green.yaml")
+
+    result = check_schema(green, GREEN_2024_01)
+
+    assert (result.errors, result.unknown) == ([], [])
+    assert result.mapping["pickup_at"] == "lpep_pickup_datetime"

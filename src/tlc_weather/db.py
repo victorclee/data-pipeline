@@ -100,6 +100,36 @@ MIGRATIONS: list[str] = [
         finished_at TIMESTAMPTZ
     );
     """,
+    # 5: raw green trips (columns mirror contracts/green.yaml, types per load.TYPE_SQL)
+    """
+    CREATE TABLE raw.green_trips (
+        vendor_id BIGINT,
+        pickup_at TIMESTAMP,
+        dropoff_at TIMESTAMP,
+        passenger_count DOUBLE,
+        trip_distance DOUBLE,
+        ratecode_id DOUBLE,
+        store_and_fwd_flag VARCHAR,
+        pu_location_id BIGINT,
+        do_location_id BIGINT,
+        payment_type DOUBLE,
+        fare_amount DOUBLE,
+        extra DOUBLE,
+        mta_tax DOUBLE,
+        tip_amount DOUBLE,
+        tolls_amount DOUBLE,
+        ehail_fee DOUBLE,
+        improvement_surcharge DOUBLE,
+        total_amount DOUBLE,
+        trip_type DOUBLE,
+        congestion_surcharge DOUBLE,
+        month VARCHAR NOT NULL,
+        _extra JSON,
+        _run_id VARCHAR NOT NULL,
+        _loaded_at TIMESTAMPTZ NOT NULL DEFAULT current_timestamp,
+        _source_file VARCHAR
+    );
+    """,
 ]
 
 _BOOKKEEPING = """

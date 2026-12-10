@@ -45,7 +45,10 @@ def run(
     ),
     skip_transform: Annotated[bool, typer.Option(help="Load raw only, skip dbt build.")] = False,
 ) -> None:
-    """Ingest + validate + load yellow M and weather M, M+1, then dbt build. Exit 1 on failure."""
+    """Ingest + validate + load yellow, green M and weather M, M+1, then dbt build.
+
+    Exit 1 on any failure.
+    """
     run_id = new_run_id()
     log_path = configure_logging(run_id, log_dir)
     conn = db.connect(str(warehouse))
@@ -58,8 +61,13 @@ def run(
                     month,
                     run_id,
                     raw_root=str(data_dir / "raw"),
-                    contract=load_contract(project_dir / "contracts" / "yellow.yaml"),
-                    tlc=TlcSource("yellow", http),
+                    tlc=[
+                        core.TlcFeed(
+                            load_contract(project_dir / "contracts" / f"{feed}.yaml"),
+                            TlcSource(feed, http),
+                        )
+                        for feed in core.TLC_FEEDS
+                    ],
                     weather=OpenMeteoSource(http),
                     fs=LocalFileSystem(),
                 )

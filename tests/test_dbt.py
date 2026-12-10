@@ -1,11 +1,13 @@
 """dbt build against a tiny migrated warehouse: staging + mart + dbt tests, no network."""
 
+import json
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
 import duckdb
 import pytest
+import yaml
 
 from tlc_weather import core, db
 
@@ -22,10 +24,10 @@ def _seed_raw(conn: duckdb.DuckDBPyConnection) -> None:
             (observed_at_utc, temperature_2m, precipitation, rain, snowfall,
              wind_speed_10m, weather_code, month, _run_id)
         VALUES
-            ('2024-01-01 04:00', 0.0, 0.0, 0.0, 0.0, 10.0, 1, '2024-01', 'r'),
-            ('2024-01-01 05:00', 1.0, 0.0, 0.0, 0.0, 10.0, 1, '2024-01', 'r'),
-            ('2024-01-01 06:00', 2.0, 0.5, 0.5, 0.0, 12.0, 61, '2024-01', 'r'),
-            ('2024-01-01 07:00', 3.0, 0.0, 0.0, 0.0, 14.0, 3, '2024-01', 'r'),
+          ('2024-01-01 04:00', 0.0, 0.0, 0.0, 0.0, 10.0, 1, '2024-01', 'r'),
+          ('2024-01-01 05:00', 1.0, 0.0, 0.0, 0.0, 10.0, 1, '2024-01', 'r'),
+          ('2024-01-01 06:00', 2.0, 0.5, 0.5, 0.0, 12.0, 61, '2024-01', 'r'),
+          ('2024-01-01 07:00', 3.0, 0.0, 0.0, 0.0, 14.0, 3, '2024-01', 'r'),
             ('2024-11-03 05:00', 10.0, 1.0, 1.0, 0.0, 5.0, 61, '2024-11', 'r'),
             ('2024-11-03 06:00', 20.0, 2.0, 2.0, 0.0, 7.0, 63, '2024-11', 'r')
         """
@@ -40,19 +42,87 @@ def _seed_raw(conn: duckdb.DuckDBPyConnection) -> None:
         FROM range(TIMESTAMP '2024-01-01 08:00', TIMESTAMP '2024-02-01 05:00', INTERVAL 1 HOUR) g(t)
         """
     )
-    # Trips in naive NYC local time (as TLC publishes them).
+    # Trips in naive NYC local time (as TLC publishes them). passenger_count NULL: flagged
+    # no_passengers, which is reported but does not make a trip invalid.
     conn.execute(
         """
         INSERT INTO raw.yellow_trips
             (pickup_at, dropoff_at, pu_location_id, do_location_id, trip_distance,
              fare_amount, tip_amount, total_amount, payment_type, month, _run_id)
         VALUES
-            ('2024-01-01 00:10', '2024-01-01 00:40', 1, 2, 5.0, 10.0, 2.0, 12.0, 1, '2024-01', 'r'),
-            ('2024-01-01 00:40', '2024-01-01 00:50', 1, 2, 1.0, 20.0, 4.0, 24.0, 1, '2024-01', 'r'),
-            ('2024-01-01 01:05', '2024-01-01 01:20', 1, 2, 2.0, 15.0, 0.0, 15.0, 2, '2024-01', 'r'),
+          ('2024-01-01 00:10', '2024-01-01 00:40', 1, 2, 5.0, 10.0, 2.0, 12.0, 1, '2024-01', 'r'),
+          ('2024-01-01 00:40', '2024-01-01 00:50', 1, 2, 1.0, 20.0, 4.0, 24.0, 1, '2024-01', 'r'),
+          ('2024-01-01 01:05', '2024-01-01 01:20', 1, 2, 2.0, 15.0, 0.0, 15.0, 2, '2024-01', 'r'),
             ('2002-12-31 23:00', '2002-12-31 23:30', 1, 2, 2.0, 15.0, 0.0, 15.0, 2, '2024-01', 'r')
         """
     )
+    # One row per rule on Jan 20 12:00, vendor_id = row marker (see RULE_ROWS).
+    conn.execute(
+        """
+        INSERT INTO raw.yellow_trips
+            (vendor_id, pickup_at, dropoff_at, passenger_count, pu_location_id, do_location_id,
+             trip_distance, fare_amount, total_amount, payment_type, month, _run_id)
+        VALUES
+          (1, '2024-01-20 12:00', '2024-01-20 12:10', 1, 1, 2, 1.0, -5.0, -5.0, 2, '2024-01', 'r'),
+          (2, '2024-01-20 12:00', '2024-01-20 12:10', 1, 1, 2, 0.0, 5.0, 5.0, 2, '2024-01', 'r'),
+          (3, '2024-01-20 12:00', '2024-01-20 11:50', 1, 1, 2, 1.0, 5.0, 5.0, 2, '2024-01', 'r'),
+          (4, '2024-01-20 12:00', '2024-01-20 22:01', 1, 1, 2, 1.0, 5.0, 5.0, 2, '2024-01', 'r'),
+          (5, '2024-01-20 12:00', '2024-01-20 12:10', 1, 1, 2, 1.0, NULL, 5.0, 2, '2024-01', 'r'),
+          (6, '2024-01-20 12:00', '2024-01-20 12:10', 0, 1, 2, 1.0, 5.0, 5.0, 2, '2024-01', 'r')
+        """
+    )
+    _valid_trips(conn, "yellow", 400)
+    # Green: one valid card trip in local hour 1, one negative fare (kept out of the mart).
+    conn.execute(
+        """
+        INSERT INTO raw.green_trips
+            (pickup_at, dropoff_at, passenger_count, pu_location_id, do_location_id,
+             trip_distance, fare_amount, tip_amount, total_amount, payment_type, month, _run_id)
+        VALUES
+          ('2024-01-01 01:30', '2024-01-01 01:40', 1, 1, 2, 1.0, 5.0, 1.0, 6.0, 1, '2024-01', 'r'),
+          ('2024-01-01 00:30', '2024-01-01 00:40', 1, 1, 2, 1.0, -9.0, 0.0, -9.0, 2, '2024-01', 'r')
+        """
+    )
+    _valid_trips(conn, "green", 100)
+
+
+def _valid_trips(conn: duckdb.DuckDBPyConnection, feed: str, n: int) -> None:
+    """n valid trips on Jan 10, one per minute from 12:00 (pads the invalid share)."""
+    conn.execute(
+        f"""
+        INSERT INTO raw.{feed}_trips
+            (pickup_at, dropoff_at, passenger_count, pu_location_id, do_location_id,
+             trip_distance, fare_amount, total_amount, payment_type, month, _run_id)
+        SELECT TIMESTAMP '2024-01-10 12:00' + to_minutes(i), TIMESTAMP '2024-01-10 12:10'
+            + to_minutes(i), 1, 1, 2, 1.0, 5.0, 5.0, 2, '2024-01', 'r'
+        FROM range({n}) t(i)
+        """
+    )
+
+
+def _invalid_green(n: int) -> str:
+    """SQL adding n negative-fare green trips in January."""
+    return f"""
+        INSERT INTO raw.green_trips
+            (pickup_at, dropoff_at, passenger_count, pu_location_id, do_location_id,
+             trip_distance, fare_amount, total_amount, month, _run_id)
+        SELECT TIMESTAMP '2024-01-11 12:00', TIMESTAMP '2024-01-11 12:10', 1, 1, 2, 1.0,
+            -1.0, -1.0, '2024-01', 'r'
+        FROM range({n})
+    """
+
+
+def _build(tmp: Path, change: str = "") -> tuple[bool, dict[str, str]]:
+    """Seed + optional extra SQL, dbt build. Returns (success, test name -> status)."""
+    path = tmp / "warehouse.duckdb"
+    conn = db.connect(str(path))
+    _seed_raw(conn)
+    if change:
+        conn.execute(change)
+    conn.close()
+    ok = core.transform(path, PROJECT, tmp / "dbt")
+    results = json.loads((tmp / "dbt" / "target" / "run_results.json").read_text())["results"]
+    return ok, {r["unique_id"].split(".")[2]: r["status"] for r in results}
 
 
 @pytest.fixture(scope="module")
@@ -101,8 +171,8 @@ def test_mart_one_row_per_weather_hour_with_ride_stats(
     ).fetchall()
 
     assert rows == [
-        (datetime(2024, 1, 1, 0), 2, 15.0, 0.2, 20.0, 1.0),
-        (datetime(2024, 1, 1, 1), 1, 15.0, None, 15.0, 2.0),  # cash only: no tip %
+        (datetime(2024, 1, 1, 0), 2, 15.0, 0.2, 20.0, 1.0),  # green -9 fare is invalid, left out
+        (datetime(2024, 1, 1, 1), 2, 10.0, 0.2, 12.5, 2.0),  # yellow cash + green card
         (datetime(2024, 1, 1, 2), 0, None, None, None, 3.0),  # no rides, still a row
     ]
 
@@ -133,10 +203,103 @@ def test_mart_skips_months_without_trips(built: duckdb.DuckDBPyConnection) -> No
 
 def test_build_fails_when_a_trip_month_misses_weather_hours(tmp_path: Path) -> None:
     """E.g. M+1 weather not published yet: M's last local hours (in M+1's UTC file) are gone."""
-    path = tmp_path / "warehouse.duckdb"
-    conn = db.connect(str(path))
-    _seed_raw(conn)
-    conn.execute("DELETE FROM raw.weather_hourly WHERE observed_at_utc >= '2024-02-01'")
-    conn.close()
+    ok, _ = _build(tmp_path, "DELETE FROM raw.weather_hourly WHERE observed_at_utc >= '2024-02-01'")
 
-    assert not core.transform(path, PROJECT, tmp_path / "dbt")
+    assert not ok
+
+
+def test_trips_union_every_feed(built: duckdb.DuckDBPyConnection) -> None:
+    rows = built.execute(
+        "SELECT feed, count(*) FROM staging.stg_trips GROUP BY feed ORDER BY feed"
+    ).fetchall()
+
+    assert rows == [("green", 102), ("yellow", 410)]
+
+
+RULES = [
+    "negative_fare",
+    "zero_distance",
+    "dropoff_before_pickup",
+    "outside_file_month",
+    "over_10h",
+    "no_passengers",
+]
+# vendor_id marker -> the one rule its row breaks (see _seed_raw)
+RULE_ROWS = {
+    1: "negative_fare",
+    2: "zero_distance",
+    3: "dropoff_before_pickup",
+    4: "over_10h",
+    5: "negative_fare",  # NULL fare: a NULL in a rule's column counts as flagged
+    6: "no_passengers",
+}
+
+
+@pytest.mark.parametrize(("vendor", "rule"), RULE_ROWS.items())
+def test_each_rule_flags_only_its_row(
+    built: duckdb.DuckDBPyConnection, vendor: int, rule: str
+) -> None:
+    row = built.execute(
+        f"SELECT {', '.join(RULES)}, is_valid FROM staging.stg_trips "
+        "WHERE feed = 'yellow' AND vendor_id = ?",
+        [vendor],
+    ).fetchone()
+
+    assert row is not None
+    flagged = {r for r, on in zip(RULES, row[:-1], strict=True) if on}
+    assert flagged == {rule}
+    assert row[-1] is (rule == "no_passengers")  # reported only, does not invalidate
+
+
+def test_pickup_outside_file_month_flagged(built: duckdb.DuckDBPyConnection) -> None:
+    assert built.execute(
+        "SELECT outside_file_month, is_valid FROM staging.stg_trips WHERE pickup_at < '2024-01-01'"
+    ).fetchall() == [(True, False)]
+
+
+def test_flags_are_never_null(built: duckdb.DuckDBPyConnection) -> None:
+    nulls = " OR ".join(f"{r} IS NULL" for r in [*RULES, "is_valid"])
+    assert built.execute(f"SELECT count(*) FROM staging.stg_trips WHERE {nulls}").fetchone() == (0,)
+
+
+def test_dq_summary_counts_per_feed_month(built: duckdb.DuckDBPyConnection) -> None:
+    rows = built.execute(
+        "SELECT feed, month, rows, invalid_rows, invalid_pct, negative_fare_rows, "
+        "outside_file_month_rows, no_passengers_rows FROM marts.dq_summary ORDER BY feed"
+    ).fetchall()
+
+    assert rows == [
+        ("green", "2024-01", 102, 1, pytest.approx(1 / 102), 1, 0, 0),
+        # invalid: rule rows 1-5 + the 2002 pickup; no_passengers: 4 NULL + vendor 6
+        ("yellow", "2024-01", 410, 6, pytest.approx(6 / 410), 2, 1, 5),
+    ]
+
+
+def test_invalid_share_over_2_pct_warns(tmp_path: Path) -> None:
+    ok, tests = _build(tmp_path, _invalid_green(5))  # 6 / 107 = 5.6%
+
+    assert ok
+    assert tests["invalid_pct_warn"] == "warn"
+    assert tests["invalid_pct_error"] == "pass"
+
+
+def test_invalid_share_over_10_pct_fails_build(tmp_path: Path) -> None:
+    ok, tests = _build(tmp_path, _invalid_green(25))  # 26 / 127 = 20%
+
+    assert not ok
+    assert tests["invalid_pct_error"] == "fail"
+
+
+def test_month_missing_a_feed_warns(tmp_path: Path) -> None:
+    """Citywide totals would silently drop a feed whose load failed for that month."""
+    ok, tests = _build(tmp_path, "DELETE FROM raw.green_trips")
+
+    assert ok
+    assert tests["assert_trip_months_have_every_feed"] == "warn"
+
+
+def test_dbt_feed_list_matches_pipeline() -> None:
+    """The union in stg_trips and the ingest loop must cover the same feeds."""
+    project = yaml.safe_load((PROJECT / "dbt_project.yml").read_text())
+
+    assert project["vars"]["tlc_feeds"] == list(core.TLC_FEEDS)

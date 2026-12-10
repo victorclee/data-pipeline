@@ -1,9 +1,9 @@
--- Citywide rides vs weather, one row per local hour that has weather, limited to months
--- whose trips are loaded. Weather is the spine (hours with no rides show 0), but weather
+-- Citywide rides (valid trips, every TLC feed) vs weather, one row per local hour that has
+-- weather, limited to months whose trips are loaded. Weather is the spine (hours with no rides show 0), but weather
 -- lands ~2 months before TLC and the UTC month file spills into the previous local month,
 -- so without the month filter those hours would show a false 0 rides.
 with trip_months as (
-    select distinct month from {{ ref('stg_yellow_trips') }}
+    select distinct month from {{ ref('stg_trips') }}  -- all rows: a month is loaded either way
 ),
 
 trips as (
@@ -16,7 +16,8 @@ trips as (
         avg(duration_min) as avg_duration_min,
         sum(trip_distance) filter (where duration_min > 0)
             / nullif(sum(duration_min) filter (where duration_min > 0) / 60.0, 0) as avg_speed_mph
-    from {{ ref('stg_yellow_trips') }}
+    from {{ ref('stg_trips') }}
+    where is_valid
     group by 1
 )
 

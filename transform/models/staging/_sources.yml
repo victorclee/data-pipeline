@@ -5,6 +5,8 @@ sources:
     tables:
       - name: yellow_trips
         description: Yellow taxi trips, one row per trip. Timestamps are naive NYC local time.
+      - name: green_trips
+        description: Green (street-hail) taxi trips, same canonical columns as yellow where shared.
       - name: weather_hourly
         description: Open-Meteo ERA5 hourly weather in UTC, one row per UTC hour.
         columns:

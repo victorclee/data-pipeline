@@ -87,26 +87,39 @@ Types are families, not exact DuckDB types: `int`, `float`, `number` (int or flo
 
 `transform/` is a dbt-duckdb project; `TLC_WAREHOUSE` points it at the warehouse file. Anonymous usage stats are off (tests and CI run offline).
 
-- `staging.stg_yellow_trips`: trips + `duration_min`, `is_card`. No filtering until slice 2 DQ.
+- `staging.stg_trips`: every TLC feed in the dbt var `tlc_feeds` unioned on the shared canonical columns, plus `feed`, `duration_min`, `is_card`, one boolean per DQ rule and `is_valid` (see "Data quality"). Flags, never drops.
 - `staging.stg_weather_hourly`: UTC → NYC local hour (TLC timestamps are naive local). DST fall-back merges two UTC hours into one local hour (avg levels, sum amounts, worst `weather_code`, `utc_hours = 2`); spring-forward's missing hour has no row. Source test: `raw.weather_hourly.observed_at_utc` unique, else a duplicate would be double-counted here.
-- `marts.rides_weather_hourly`: one row per local hour with weather, only for months whose trips are loaded (weather lands ~2 months before TLC; without the filter those hours read as 0 rides). Hours with no rides show `rides = 0`.
+- `marts.rides_weather_hourly`: citywide valid trips (`is_valid`, all feeds), one row per local hour with weather, only for months whose trips are loaded (any row counts, valid or not) (weather lands ~2 months before TLC; without the filter those hours read as 0 rides). Hours with no rides show `rides = 0`.
 - Month edge: the last 5 local hours of a month (19:00–23:00 EST) come from the next month's UTC weather file, so a run for month M also fetches weather M+1 when published. dbt test `assert_trip_months_have_every_hour` fails the build if any local hour of a loaded trip month has no mart row (e.g. M+1 weather not out yet), so a short month never passes silently. Expected hours come from the UTC range, so DST months expect 743 / 720.
 
 ## CLI (`pipeline run`, `pipeline status`)
 
 `cli.py` (typer) is a thin shell over `core.py` (plain functions: `run_month`, `transform` / `run_transform` (+ its metric row), `status`).
 
-- `pipeline run --month M`: rejects anything but `YYYY-MM` as a usage error before touching the warehouse; ingest → validate → load yellow M and weather M **and M+1** (the last 5 local hours of M come from M+1's UTC file); then `dbt build` (`--skip-transform` to stop at raw). Each feed/month is an independent unit: network/IO/DB errors (`httpx.HTTPError`, `OSError`, `duckdb.Error`) are logged and reported for that unit and the others still run; anything else is a bug and crashes loudly. A crashing stage still writes an `error` row to `ops.stage_metrics`. One `ops.runs` row per invocation (`running` → `ok` / `failed` / `error`, git SHA, error summary). Any exception, including Ctrl-C during `dbt build`, marks the run `error` before it propagates.
-- `pipeline status`: ledger per feed/month with raw row counts read from the raw tables (the truth; the ledger reflects the latest attempt), attempts, error/note, latest loaded month per feed, recent runs. Offline: it does not probe upstream, so "lag vs upstream" is left to the scheduled Action (slice 4).
+- `pipeline run --month M`: rejects anything but `YYYY-MM` as a usage error before touching the warehouse; ingest → validate → load each TLC feed M (`core.TLC_FEEDS`: yellow, green) and weather M **and M+1** (the last 5 local hours of M come from M+1's UTC file); then `dbt build` (`--skip-transform` to stop at raw). Each feed/month is an independent unit: network/IO/DB errors (`httpx.HTTPError`, `OSError`, `duckdb.Error`) are logged and reported for that unit and the others still run; anything else is a bug and crashes loudly. A crashing stage still writes an `error` row to `ops.stage_metrics`. One `ops.runs` row per invocation (`running` → `ok` / `failed` / `error`, git SHA, error summary). Any exception, including Ctrl-C during `dbt build`, marks the run `error` before it propagates.
+- `pipeline status`: ledger per feed/month with raw row counts read from the raw tables (explicit feed → table map; a ledger feed with no raw table shows blank rows instead of crashing) (the truth; the ledger reflects the latest attempt), attempts, error/note, latest loaded month per feed, recent runs. Offline: it does not probe upstream, so "lag vs upstream" is left to the scheduled Action (slice 4).
 - Paths default to the current directory (`data/`, `warehouse.duckdb`, `logs/`, `contracts/`, `transform/`), all overridable.
 
 ## Data quality
 
-Staging adds one boolean per rule plus `is_valid`. Rules are defined once (macro or seed: name, SQL condition, description) so docs and code match.
+Rules are defined once in `transform/macros/dq_rules.sql` (name, SQL condition, description, `invalidates`). `stg_trips` adds one boolean per rule plus `is_valid`; `dq_summary` counts each. A NULL in a rule's column counts as flagged, so flags are never NULL.
 
-Starting rules: negative fare, zero distance, dropoff before pickup, pickup outside the file's month, duration > 10h, `passenger_count` 0 or null.
+| Rule | Condition | Invalidates |
+|---|---|---|
+| `negative_fare` | `fare_amount < 0` | yes |
+| `zero_distance` | `trip_distance <= 0` | yes |
+| `dropoff_before_pickup` | `dropoff_at < pickup_at` | yes |
+| `outside_file_month` | pickup month ≠ file month | yes |
+| `over_10h` | trip longer than 10 h | yes |
+| `no_passengers` | `passenger_count` 0 or NULL | **no**, reported only |
 
-Marts use `is_valid` rows only. `dq_summary` counts each flag per feed per month. dbt threshold tests: warn > 2% invalid in a month, error > 10%.
+`no_passengers` is reported but does not invalidate: the count is driver-entered, often missing, and no mart uses it. Profiled on 2024-01 it alone is 5.8% of yellow and 6.9% of green, which would push green to 12.3% invalid and fail the 10% gate on real data. Without it: yellow 3.2%, green 5.6%.
+
+Marts use `is_valid` rows only. `marts.dq_summary`: one row per (feed, month) with `rows`, `invalid_rows`, `invalid_pct` (0-1) and `<rule>_rows` per rule. dbt threshold tests on `invalid_pct` (generic `at_most` test): `invalid_pct_warn` > 2% warns, `invalid_pct_error` > 10% fails the build. Real 2024-01 data warns for both feeds. Warnings live in dbt's `run_results.json` only until slice 4 surfaces them (exit code 3, step summary).
+
+`assert_trip_months_have_every_feed` warns when a loaded trip month lacks a feed (e.g. green failed): citywide totals would silently shrink. Warn, not error, because the failed load already exits 1.
+
+Adding a TLC feed: `contracts/<feed>.yaml`, a `raw.<feed>_trips` migration, `core.TLC_FEEDS`, and the dbt var `tlc_feeds` (a test fails if the two lists differ).
 
 ## Observability
 
@@ -164,7 +177,7 @@ Slice 5, after the backfill and daily rollup exist. Evidence.dev: pages are mark
 
 Reviewed against the GoF catalog. Most variation here is small, so plain Python idioms win over class hierarchies.
 
-- **Strategy (as a `Protocol`)**: `sources.Source` with `filename(month)`, `remote_meta(month)` (None = not published) and `fetch(month, dest, fs, expected_size)` (size checked before the rename). `TlcSource` and `OpenMeteoSource` differ in how they find and fetch a month; `ingest_month`, the ledger, `atomic_download` and `run_stage` metrics are shared. Validate/load differ per format (parquet contract vs JSON checks) and are separate functions, not a second strategy. Adding FHVHV is a new `TlcSource(feed=...)` + contract, not a new class.
+- **Strategy (as a `Protocol`)**: `sources.Source` with `filename(month)`, `remote_meta(month)` (None = not published) and `fetch(month, dest, fs, expected_size)` (size checked before the rename). `TlcSource` and `OpenMeteoSource` differ in how they find and fetch a month; `ingest_month`, the ledger, `atomic_download` and `run_stage` metrics are shared. Validate/load differ per format (parquet contract vs JSON checks) and are separate functions, not a second strategy. Adding FHVHV is a new `TlcSource(feed=...)` + contract (paired in a `core.TlcFeed`, which rejects a mismatch), not a new class. DQ rules are a data list in a dbt macro, looped over by staging and `dq_summary`: table-driven, no pattern.
 - **Facade, light**: `tlc_weather.core` is a few plain functions (`run_month`, `transform` / `run_transform`, `status`), no class. The CLI and later Dagster assets both call only these. Keep it thin so it doesn't become a god object.
 - **Not State**: the ledger has 5 statuses and simple transitions. An allowed-transitions dict plus one `advance()` function is clearer than a class per state.
 - **Not Chain of Responsibility**: contract checks are plain functions (`check_schema`, `check_weather`) that collect every error into a list, so one failure report shows all problems.

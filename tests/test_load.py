@@ -51,15 +51,18 @@ def env(wh: Warehouse) -> Env:
     return Env(wh.conn, wh.ledger, wh.metrics, wh.raw_root)
 
 
-def test_raw_table_matches_contract(env: Env) -> None:
+@pytest.mark.parametrize("feed", ["yellow", "green"])
+def test_raw_table_matches_contract(env: Env, feed: str) -> None:
+    contract = load_contract(REPO / "contracts" / f"{feed}.yaml")
     rows = env.rows(
         "SELECT column_name, data_type FROM duckdb_columns() "
-        "WHERE schema_name = 'raw' AND table_name = 'yellow_trips'"
+        f"WHERE schema_name = 'raw' AND table_name = '{feed}_trips'"
     )
     cols = {str(name): str(dtype) for name, dtype in rows}
-    for name, spec in YELLOW.columns.items():
+    assert cols, f"raw.{feed}_trips missing"
+    for name, spec in contract.columns.items():
         assert cols[name] == TYPE_SQL[spec.type], name
-    assert {"month", "_extra", "_run_id", "_loaded_at"} <= cols.keys()
+    assert {"month", "_extra", "_run_id", "_loaded_at", "_source_file"} <= cols.keys()
 
 
 def test_validated_month_is_loaded_with_canonical_names(env: Env) -> None:
