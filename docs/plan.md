@@ -15,7 +15,7 @@ Portfolio / learning project. How the pipeline is built is the point: idempotent
 | 1 | Goal | Portfolio / learning |
 | 2 | Run location | Local now, cloud later. Downloads write through `fsspec` (`file://` now, `s3://` later). Validate/load still read local paths (DuckDB, `pathlib`); going to S3 also needs DuckDB `httpfs` + credentials there |
 | 3 | Stack | Python 3.12 + `uv` + DuckDB. Python owns ingestion, dbt-duckdb owns transforms |
-| 4 | TLC feeds | Yellow + green. Feeds are config, so FHVHV later is a one-PR demo (plus a column mapping in `stg_trips`, see "Data quality") |
+| 4 | TLC feeds | Yellow + green. Feeds are config, so FHVHV later is a one-PR demo (plus a column mapping in `stg_trips_unioned`, see "Data quality") |
 | 5 | History | 2019-01 onward via `pipeline backfill --from --to`. TLC lags ~2 months: a 403/404 inside the publish window means "not out yet", outside it a failure |
 | 6 | Mart | Trip volume + economics (avg fare, tip %, duration, speed), citywide hourly + daily rollup. Zone lookup as a dbt seed (pickup borough dim), no zone-level weather claims. Tip % is card-only |
 | 7 | Weather | Open-Meteo historical archive (ERA5), Central Park (40.78, -73.97), hourly `temperature_2m`, `precipitation`, `rain`, `snowfall`, `wind_speed_10m`, `weather_code`. Fetched per month in UTC (`timezone=GMT`); NYC local time + DST handled in dbt staging. Raw JSON saved before parsing. No ETag: a month is published once month end + 5 days (archive lag) has passed. A loaded month is not refetched, though recent archive data is preliminary (ERA5T) and Open-Meteo revises it slightly over the following months; a forced refetch is a later option. Validate checks variables, hour count, hourly sequence, units and timezone; nulls become a ledger note. API snaps to the ERA5 grid cell (≈40.81, -74.02), stored as `grid_latitude/longitude` |
@@ -93,9 +93,9 @@ Types are families, not exact DuckDB types: `int`, `float`, `number` (int or flo
 
 `transform/` is a dbt-duckdb project; `TLC_WAREHOUSE` points it at the warehouse file. Anonymous usage stats are off (tests and CI run offline).
 
-- `staging.stg_trips`: every TLC feed in the dbt var `tlc_feeds` unioned on the shared canonical columns, plus `feed`, `duration_min`, `is_card`, one boolean per DQ rule and `is_valid` (see "Data quality"). Flags, never drops.
+- `staging.stg_trips`: every TLC feed in the dbt var `tlc_feeds` unioned on the shared canonical columns (ephemeral `stg_trips_unioned`), plus `feed`, `duration_min`, `is_card`, one boolean per DQ rule, `is_valid` (counts as a ride) and `is_fare_valid` (its fare can be averaged) (see "Data quality"). Flags, never drops.
 - `staging.stg_weather_hourly`: UTC → NYC local hour (TLC timestamps are naive local). DST fall-back merges two UTC hours into one local hour (avg levels, sum amounts, worst `weather_code`, `utc_hours = 2`); spring-forward's missing hour has no row. Source test: `raw.weather_hourly.observed_at_utc` unique, else a duplicate would be double-counted here.
-- `marts.rides_weather_hourly`: citywide valid trips (`is_valid`, all feeds), one row per local hour with weather, only for months whose trips are loaded (any row counts, valid or not) (weather lands ~2 months before TLC; without the filter those hours read as 0 rides). Hours with no rides show `rides = 0`.
+- `marts.rides_weather_hourly`: citywide valid trips (`is_valid`, all feeds), one row per local hour (`avg_fare` and `tip_pct_card` over `is_fare_valid` trips only) with weather, only for months whose trips are loaded (any row counts, valid or not) (weather lands ~2 months before TLC; without the filter those hours read as 0 rides). Hours with no rides show `rides = 0`.
 - Month edge: the last 5 local hours of a month (19:00–23:00 EST) come from the next month's UTC weather file, so a run for month M also fetches weather M+1 when published. dbt test `assert_trip_months_have_every_hour` fails the build if any local hour of a loaded trip month has no mart row (e.g. M+1 weather not out yet), so a short month never passes silently. Expected hours come from the UTC range, so DST months expect 743 / 720.
 
 ## CLI (`pipeline run`, `pipeline status`)
@@ -113,12 +113,17 @@ Rules are defined once in `transform/macros/dq_rules.sql` (name, SQL condition, 
 
 | Rule | Condition | Invalidates |
 |---|---|---|
-| `negative_fare` | `fare_amount < 0` | yes |
+| `reversal` | negative fare with a twin (see below) | yes |
+| `negative_fare` | `fare_amount < 0`, no twin | **no**, reported only |
 | `zero_distance` | `trip_distance <= 0` | yes |
 | `dropoff_before_pickup` | `dropoff_at < pickup_at` | yes |
 | `outside_file_month` | pickup month ≠ file month | yes |
 | `over_10h` | trip longer than 10 h | yes |
 | `no_passengers` | `passenger_count` 0 or NULL | **no**, reported only |
+
+Reversal pair: a fare, then the same trip (feed, month, vendor, pickup, dropoff, both zones) with the fare negated, e.g. a disputed (`payment_type` 4) or no-charge (3) trip refunded. The negative row is `reversal` (not a trip); its positive twin still counts as one ride but, refunded, is left out of fare stats (`is_fare_valid` false). Pairs are found once per build by a self-join into the table `staging.stg_reversals` (~1.2M keys over 2019–2026); `stg_trips` stays a view and left-joins it. Self-joining inside the view re-ran on every read (~6 per build) and took the full-history build from 16 s to 7 min; with the table, ~25 s for the pairs plus ~5 s per read. The union of feeds is the ephemeral model `stg_trips_unioned`, inlined into both.
+
+`negative_fare` without a twin is reported only. Yellow Jan–Nov 2025 has ~85k–347k such rows a month, nearly all `payment_type` 0 (flex fare): real trips (real distance and duration) with a broken fare, gone from 2025-12 on (~30 a month). Invalidating them dropped up to 9% of yellow rides and failed the 10% gate on 2025-11 (11.4%). They count as rides; `is_fare_valid` (fare ≥ 0, not a twin, not NULL) keeps them out of `avg_fare` and `tip_pct_card`.
 
 `no_passengers` is reported but does not invalidate: the count is driver-entered, often missing, and no mart uses it. Profiled on 2024-01 it alone is 5.8% of yellow and 6.9% of green, which would push green to 12.3% invalid and fail the 10% gate on real data. Without it: yellow 3.2%, green 5.6%.
 
@@ -128,9 +133,9 @@ Marts use `is_valid` rows only. `marts.dq_summary`: one row per (feed, month) wi
 
 Accepted risks:
 - DST fall-back: TLC times are naive local, so a trip spanning the repeated 01:00 hour (e.g. 01:50 EDT → 01:10 EST) reads as `dropoff_before_pickup` and drops out of the mart. One hour a year, a handful of trips.
-- `invalid_pct_error` checks every loaded month, so one month over 10% fails every later `dbt build` (and run) until it is fixed: correct the rule, or delete the month from raw + ledger. Sampled green 2019–2024 months are 2.4–6.9% invalid; revisit in slice 3 when every month's rate is known.
+- `invalid_pct_error` checks every loaded month, so one month over 10% fails every later `dbt build` (and run) until it is fixed: correct the rule, or delete the month from raw + ledger. Full backfill 2019-01..2026-10: before the reversal fix yellow 2025 reached 11.4% (the flex-fare negative fares above); after it green is 2.3–7.4%, yellow 1.1–4.8%, so every month passes and most warn (>2%).
 
-Adding a TLC feed: `contracts/<feed>.yaml`, a `raw.<feed>_trips` migration, `core.TLC_FEEDS`, and the dbt var `tlc_feeds` (a test fails if the two lists differ). `stg_trips` selects the shared yellow/green columns (`vendor_id`, `passenger_count`, `fare_amount`, `tip_amount`, `total_amount`, `payment_type`, …) from every feed, so a feed without them (FHVHV: `base_passenger_fare`, no `payment_type`) also needs a per-feed column mapping in `stg_trips`.
+Adding a TLC feed: `contracts/<feed>.yaml`, a `raw.<feed>_trips` migration, `core.TLC_FEEDS`, and the dbt var `tlc_feeds` (a test fails if the two lists differ). `stg_trips_unioned` selects the shared yellow/green columns (`vendor_id`, `passenger_count`, `fare_amount`, `tip_amount`, `total_amount`, `payment_type`, …) from every feed, so a feed without them (FHVHV: `base_passenger_fare`, no `payment_type`) also needs a per-feed column mapping there.
 
 ## Observability
 

@@ -71,8 +71,36 @@ def _seed_raw(conn: duckdb.DuckDBPyConnection) -> None:
           (6, '2024-01-20 12:00', '2024-01-20 12:10', 0, 1, 2, 1.0, 5.0, 5.0, 2, '2024-01', 'r')
         """
     )
+    # Reversal pair (vendor 7): a card fare, then the same trip with every amount negated.
+    # One ride; neither row's fare counts (the charge was refunded).
+    conn.execute(
+        """
+        INSERT INTO raw.yellow_trips
+            (vendor_id, pickup_at, dropoff_at, passenger_count, pu_location_id, do_location_id,
+             trip_distance, fare_amount, tip_amount, total_amount, payment_type, month, _run_id)
+        VALUES
+          (7, '2024-01-01 01:30', '2024-01-01 01:40', 1, 1, 2, 1.0, 30.0, 6.0, 36.0, 1,
+           '2024-01', 'r'),
+          (7, '2024-01-01 01:30', '2024-01-01 01:40', 1, 1, 2, 1.0, -30.0, -6.0, -36.0, 1,
+           '2024-01', 'r')
+        """
+    )
+    # Vendor 8: a pair at 12:00, then +7 at 12:01 and -7 at 12:02, which pair with nothing.
+    conn.execute(
+        """
+        INSERT INTO raw.yellow_trips
+            (vendor_id, pickup_at, dropoff_at, passenger_count, pu_location_id, do_location_id,
+             trip_distance, fare_amount, total_amount, payment_type, month, _run_id)
+        VALUES
+          (8, '2024-01-20 12:00', '2024-01-20 12:10', 1, 1, 2, 1.0, 7.0, 7.0, 2, '2024-01', 'r'),
+          (8, '2024-01-20 12:00', '2024-01-20 12:10', 1, 1, 2, 1.0, -7.0, -7.0, 2, '2024-01', 'r'),
+          (8, '2024-01-20 12:01', '2024-01-20 12:10', 1, 1, 2, 1.0, 7.0, 7.0, 2, '2024-01', 'r'),
+          (8, '2024-01-20 12:02', '2024-01-20 12:10', 1, 1, 2, 1.0, -7.0, -7.0, 2, '2024-01', 'r')
+        """
+    )
     _valid_trips(conn, "yellow", 400)
-    # Green: one valid card trip in local hour 1, one negative fare (kept out of the mart).
+    # Green: one valid card trip in local hour 1, one negative fare with no twin (a ride, but
+    # its fare is left out of fare stats).
     conn.execute(
         """
         INSERT INTO raw.green_trips
@@ -101,13 +129,13 @@ def _valid_trips(conn: duckdb.DuckDBPyConnection, feed: str, n: int) -> None:
 
 
 def _invalid_green(n: int) -> str:
-    """SQL adding n negative-fare green trips in January."""
+    """SQL adding n zero-distance green trips in January."""
     return f"""
         INSERT INTO raw.green_trips
             (pickup_at, dropoff_at, passenger_count, pu_location_id, do_location_id,
              trip_distance, fare_amount, total_amount, month, _run_id)
-        SELECT TIMESTAMP '2024-01-11 12:00', TIMESTAMP '2024-01-11 12:10', 1, 1, 2, 1.0,
-            -1.0, -1.0, '2024-01', 'r'
+        SELECT TIMESTAMP '2024-01-11 12:00', TIMESTAMP '2024-01-11 12:10', 1, 1, 2, 0.0,
+            5.0, 5.0, '2024-01', 'r'
         FROM range({n})
     """
 
@@ -171,8 +199,10 @@ def test_mart_one_row_per_weather_hour_with_ride_stats(
     ).fetchall()
 
     assert rows == [
-        (datetime(2024, 1, 1, 0), 2, 15.0, 0.2, 20.0, 1.0),  # green -9 fare is invalid, left out
-        (datetime(2024, 1, 1, 1), 2, 10.0, 0.2, 12.5, 2.0),  # yellow cash + green card
+        # green -9 fare: a ride, but not in avg_fare
+        (datetime(2024, 1, 1, 0), 3, 15.0, 0.2, pytest.approx(50 / 3), 1.0),
+        # yellow cash + green card + reversal twin (a ride, fare left out of fare stats)
+        (datetime(2024, 1, 1, 1), 3, 10.0, 0.2, pytest.approx(35 / 3), 2.0),
         (datetime(2024, 1, 1, 2), 0, None, None, None, 3.0),  # no rides, still a row
     ]
 
@@ -183,7 +213,7 @@ def test_mart_speed_is_distance_over_time(built: duckdb.DuckDBPyConnection) -> N
     ).fetchone()
 
     assert row is not None
-    assert row[0] == pytest.approx(6 / (40 / 60))  # 6 miles over 40 minutes total
+    assert row[0] == pytest.approx(7 / (50 / 60))  # 7 miles over 50 minutes total
 
 
 def test_trips_outside_weather_coverage_not_in_mart(built: duckdb.DuckDBPyConnection) -> None:
@@ -213,10 +243,11 @@ def test_trips_union_every_feed(built: duckdb.DuckDBPyConnection) -> None:
         "SELECT feed, count(*) FROM staging.stg_trips GROUP BY feed ORDER BY feed"
     ).fetchall()
 
-    assert rows == [("green", 102), ("yellow", 410)]
+    assert rows == [("green", 102), ("yellow", 416)]
 
 
 RULES = [
+    "reversal",
     "negative_fare",
     "zero_distance",
     "dropoff_before_pickup",
@@ -233,6 +264,7 @@ RULE_ROWS = {
     5: "negative_fare",  # NULL fare: a NULL in a rule's column counts as flagged
     6: "no_passengers",
 }
+REPORT_ONLY = {"negative_fare", "no_passengers"}  # flagged, but the trip stays is_valid
 
 
 @pytest.mark.parametrize(("vendor", "rule"), RULE_ROWS.items())
@@ -240,15 +272,42 @@ def test_each_rule_flags_only_its_row(
     built: duckdb.DuckDBPyConnection, vendor: int, rule: str
 ) -> None:
     row = built.execute(
-        f"SELECT {', '.join(RULES)}, is_valid FROM staging.stg_trips "
+        f"SELECT {', '.join(RULES)}, is_valid, is_fare_valid FROM staging.stg_trips "
         "WHERE feed = 'yellow' AND vendor_id = ?",
         [vendor],
     ).fetchone()
 
     assert row is not None
-    flagged = {r for r, on in zip(RULES, row[:-1], strict=True) if on}
+    flagged = {r for r, on in zip(RULES, row[:-2], strict=True) if on}
     assert flagged == {rule}
-    assert row[-1] is (rule == "no_passengers")  # reported only, does not invalidate
+    assert row[-2] is (rule in REPORT_ONLY)
+    assert row[-1] is (rule != "negative_fare")  # a bad fare stays out of fare stats
+
+
+def test_reversal_pair_is_one_ride_without_fare(built: duckdb.DuckDBPyConnection) -> None:
+    rows = built.execute(
+        "SELECT fare_amount, reversal, negative_fare, is_valid, is_fare_valid "
+        "FROM staging.stg_trips WHERE feed = 'yellow' AND vendor_id = 7 ORDER BY fare_amount"
+    ).fetchall()
+
+    assert rows == [
+        (-30.0, True, False, False, False),  # the reversal: not a trip
+        (30.0, False, False, True, False),  # the refunded trip: a ride, fare left out
+    ]
+
+
+def test_reversal_needs_the_same_trip(built: duckdb.DuckDBPyConnection) -> None:
+    rows = built.execute(
+        "SELECT pickup_at.minute(), fare_amount, reversal, is_fare_valid FROM staging.stg_trips "
+        "WHERE feed = 'yellow' AND vendor_id = 8 ORDER BY 1, 2"
+    ).fetchall()
+
+    assert rows == [
+        (0, -7.0, True, False),
+        (0, 7.0, False, False),
+        (1, 7.0, False, True),  # a later pickup is another trip
+        (2, -7.0, False, False),  # bad fare, no twin: negative_fare, not a reversal
+    ]
 
 
 def test_pickup_outside_file_month_flagged(built: duckdb.DuckDBPyConnection) -> None:
@@ -258,25 +317,25 @@ def test_pickup_outside_file_month_flagged(built: duckdb.DuckDBPyConnection) -> 
 
 
 def test_flags_are_never_null(built: duckdb.DuckDBPyConnection) -> None:
-    nulls = " OR ".join(f"{r} IS NULL" for r in [*RULES, "is_valid"])
+    nulls = " OR ".join(f"{r} IS NULL" for r in [*RULES, "is_valid", "is_fare_valid"])
     assert built.execute(f"SELECT count(*) FROM staging.stg_trips WHERE {nulls}").fetchone() == (0,)
 
 
 def test_dq_summary_counts_per_feed_month(built: duckdb.DuckDBPyConnection) -> None:
     rows = built.execute(
-        "SELECT feed, month, rows, invalid_rows, invalid_pct, negative_fare_rows, "
+        "SELECT feed, month, rows, invalid_rows, invalid_pct, reversal_rows, negative_fare_rows, "
         "outside_file_month_rows, no_passengers_rows FROM marts.dq_summary ORDER BY feed"
     ).fetchall()
 
     assert rows == [
-        ("green", "2024-01", 102, 1, pytest.approx(1 / 102), 1, 0, 0),
-        # invalid: rule rows 1-5 + the 2002 pickup; no_passengers: 4 NULL + vendor 6
-        ("yellow", "2024-01", 410, 6, pytest.approx(6 / 410), 2, 1, 5),
+        ("green", "2024-01", 102, 0, 0.0, 0, 1, 0, 0),
+        # invalid: rule rows 2-4, the 2002 pickup, 2 reversals; no_passengers: 4 NULL + vendor 6
+        ("yellow", "2024-01", 416, 6, pytest.approx(6 / 416), 2, 3, 1, 5),
     ]
 
 
 def test_invalid_share_over_2_pct_warns(tmp_path: Path) -> None:
-    ok, tests = _build(tmp_path, _invalid_green(5))  # 6 / 107 = 5.6%
+    ok, tests = _build(tmp_path, _invalid_green(5))  # 5 / 107 = 4.7%
 
     assert ok
     assert tests["invalid_pct_warn"] == "warn"
@@ -284,7 +343,7 @@ def test_invalid_share_over_2_pct_warns(tmp_path: Path) -> None:
 
 
 def test_invalid_share_over_10_pct_fails_build(tmp_path: Path) -> None:
-    ok, tests = _build(tmp_path, _invalid_green(25))  # 26 / 127 = 20%
+    ok, tests = _build(tmp_path, _invalid_green(25))  # 25 / 127 = 20%
 
     assert not ok
     assert tests["invalid_pct_error"] == "fail"
