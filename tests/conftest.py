@@ -78,22 +78,22 @@ def weather_doc(
     }
 
 
-def yellow_parquet(tmp: Path) -> bytes:
-    """Five valid yellow trips on 2024-01-15 as parquet bytes (TLC column names)."""
-    return _trips_parquet(tmp / "y.parquet", "tpep", 5)
+def yellow_parquet(tmp: Path, month: str = "2024-01", n: int = 5) -> bytes:
+    """n (default 5) valid yellow trips on the 15th of `month` as parquet bytes (TLC names)."""
+    return _trips_parquet(tmp / f"y_{month}_{n}.parquet", month, "tpep", n)
 
 
-def green_parquet(tmp: Path) -> bytes:
-    """Three valid green trips on 2024-01-15 (lpep_* names, green-only trip_type)."""
-    return _trips_parquet(tmp / "g.parquet", "lpep", 3, ", 1::BIGINT AS trip_type")
+def green_parquet(tmp: Path, month: str = "2024-01") -> bytes:
+    """Three valid green trips on the 15th of `month` (lpep_* names, green-only trip_type)."""
+    return _trips_parquet(tmp / f"g_{month}.parquet", month, "lpep", 3, ", 1::BIGINT AS trip_type")
 
 
-def _trips_parquet(path: Path, prefix: str, n: int, extra: str = "") -> bytes:
+def _trips_parquet(path: Path, month: str, prefix: str, n: int, extra: str = "") -> bytes:
     duckdb.connect().execute(
         f"""COPY (
             SELECT 1::INTEGER AS VendorID,
-                   TIMESTAMP '2024-01-15 08:00' + to_minutes(range) AS {prefix}_pickup_datetime,
-                   TIMESTAMP '2024-01-15 08:20' + to_minutes(range) AS {prefix}_dropoff_datetime,
+                   TIMESTAMP '{month}-15 08:00' + to_minutes(range) AS {prefix}_pickup_datetime,
+                   TIMESTAMP '{month}-15 08:20' + to_minutes(range) AS {prefix}_dropoff_datetime,
                    2.0 AS trip_distance, 1::INTEGER AS PULocationID, 2::INTEGER AS DOLocationID,
                    10.0::DOUBLE AS fare_amount, 1::BIGINT AS payment_type,
                    2.0::DOUBLE AS tip_amount, 12.0::DOUBLE AS total_amount,

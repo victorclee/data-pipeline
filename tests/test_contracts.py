@@ -66,10 +66,10 @@ def test_optional_column_absent_is_fine() -> None:
 
 
 def test_unknown_column_is_warning_not_error() -> None:
-    result = check_schema(CONTRACT, {**GOOD, "cbd_congestion_fee": "DOUBLE"})
+    result = check_schema(CONTRACT, {**GOOD, "request_source": "VARCHAR"})
 
     assert result.ok
-    assert result.unknown == ["cbd_congestion_fee"]
+    assert result.unknown == ["request_source"]
 
 
 def test_missing_required_column_fails() -> None:

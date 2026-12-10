@@ -49,6 +49,17 @@ def parse_month(text: str) -> str:
     return text
 
 
+def month_range(start: str, end: str) -> list[str]:
+    """Every month from start to end inclusive."""
+    start, end = parse_month(start), parse_month(end)
+    if start > end:
+        raise ValueError(f"--from {start} is after --to {end}")
+    months = [start]
+    while months[-1] < end:
+        months.append(next_month(months[-1]))
+    return months
+
+
 def next_month(month: str) -> str:
     year, mon = (int(p) for p in month.split("-"))
     return f"{year + mon // 12}-{mon % 12 + 1:02d}"

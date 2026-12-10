@@ -1,6 +1,7 @@
 import hashlib
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -42,7 +43,9 @@ class Env(Warehouse):
 @pytest.fixture
 def env(wh: Warehouse) -> Iterator[Env]:
     with respx.mock(assert_all_called=False) as router:
-        source = TlcSource("yellow", httpx.Client(), base_url=BASE)
+        # mid-Feb: Jan is still inside TLC's publish window, so 403/404 = not published yet
+        today = date(2024, 2, 15)
+        source = TlcSource("yellow", httpx.Client(), base_url=BASE, today=lambda: today)
         yield Env(wh.conn, wh.ledger, wh.metrics, wh.raw_root, source, router)
 
 
