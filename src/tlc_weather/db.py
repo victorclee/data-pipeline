@@ -138,6 +138,18 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE raw.green_trips ADD COLUMN cbd_congestion_fee DOUBLE;
     """,
+    # 8: months loaded before 6/7 kept the fee in _extra and the ledger never reloads them,
+    # so move it into the column (merge-patch with null drops the key; empty _extra -> NULL)
+    """
+    UPDATE raw.yellow_trips
+    SET cbd_congestion_fee = CAST(_extra ->> 'cbd_congestion_fee' AS DOUBLE),
+        _extra = nullif(json_merge_patch(_extra, '{"cbd_congestion_fee": null}'), '{}')
+    WHERE json_exists(_extra, '$.cbd_congestion_fee');
+    UPDATE raw.green_trips
+    SET cbd_congestion_fee = CAST(_extra ->> 'cbd_congestion_fee' AS DOUBLE),
+        _extra = nullif(json_merge_patch(_extra, '{"cbd_congestion_fee": null}'), '{}')
+    WHERE json_exists(_extra, '$.cbd_congestion_fee');
+    """,
 ]
 
 _BOOKKEEPING = """

@@ -2,6 +2,7 @@
 
 import httpx
 import pytest
+from structlog.testing import capture_logs
 
 from tlc_weather.polite import PoliteTransport
 
@@ -26,6 +27,7 @@ def _client(
     min_interval: float = 0,
     backoff: float = 1,
     attempts: int = 4,
+    retry_after: str = "7",
 ) -> tuple[httpx.Client, list[int]]:
     calls: list[int] = []
 
@@ -34,7 +36,7 @@ def _client(
         item = statuses[min(len(calls), len(statuses)) - 1]
         if isinstance(item, Exception):
             raise item
-        headers = {"Retry-After": "7"} if item == 429 else {}
+        headers = {"Retry-After": retry_after} if item == 429 else {}
         return httpx.Response(item, headers=headers)
 
     transport = PoliteTransport(
@@ -83,13 +85,54 @@ def test_no_retry_for_success_or_client_errors(status: int) -> None:
     assert len(calls) == 1
 
 
-def test_connection_errors_are_retried_then_raised() -> None:
+@pytest.mark.parametrize(
+    ("header", "slept"),
+    [("-1", 0.0), ("0", 0.0), ("nan", 1.0), ("inf", 1.0), ("soon", 1.0), ("999", 60.0)],
+)
+def test_odd_retry_after_is_clamped_never_crashes(header: str, slept: float) -> None:
+    """Negative / NaN would crash time.sleep; 0 means now; junk falls back to backoff."""
     clock = Clock()
-    client, calls = _client([httpx.ConnectError("down")], clock, min_interval=0, attempts=2)
+    client, _ = _client([429, 200], clock, min_interval=0, backoff=1, retry_after=header)
 
-    with pytest.raises(httpx.ConnectError):
+    assert client.get("https://x/f").status_code == 200
+    assert clock.sleeps == [slept]
+
+
+@pytest.mark.parametrize(
+    "error", [httpx.ConnectError("down"), httpx.ConnectTimeout("slow"), httpx.ReadError("reset")]
+)
+def test_connection_errors_are_retried_then_raised(error: httpx.TransportError) -> None:
+    clock = Clock()
+    client, calls = _client([error], clock, min_interval=0, attempts=2)
+
+    with pytest.raises(type(error)):
         client.get("https://x/f")
     assert len(calls) == 2
+
+
+def test_read_timeout_is_not_retried() -> None:
+    """The client already waited its full timeout; 3 more would stall a unit for minutes."""
+    clock = Clock()
+    client, calls = _client([httpx.ReadTimeout("stuck")], clock, min_interval=0)
+
+    with pytest.raises(httpx.ReadTimeout):
+        client.get("https://x/f")
+    assert len(calls) == 1
+
+
+def test_each_retry_is_logged() -> None:
+    clock = Clock()
+    client, _ = _client([503, httpx.ConnectError("down"), 200], clock, min_interval=0, backoff=1)
+
+    with capture_logs() as logs:
+        client.get("https://x/f")
+
+    retries = [e for e in logs if e["event"] == "http.retry"]
+    assert [(e["attempt"], e["reason"], e["wait_s"]) for e in retries] == [
+        (1, "503", 1),
+        (2, "ConnectError", 2),
+    ]
+    assert retries[0]["url"] == "https://x/f"
 
 
 def test_requests_are_spaced_by_min_interval() -> None:

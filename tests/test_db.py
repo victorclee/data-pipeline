@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import duckdb
@@ -51,3 +52,28 @@ def test_failed_migration_rolls_back_and_keeps_version() -> None:
 
     assert schema_version(conn) == 1
     assert "main.u" not in _tables(conn)
+
+
+@pytest.mark.parametrize("feed", ["yellow", "green"])
+def test_congestion_fee_moves_out_of_extra_on_upgrade(feed: str) -> None:
+    """Months loaded before the column existed had the fee in _extra; the ledger never
+    reloads them, so the migration itself must move it."""
+    conn = duckdb.connect(":memory:")
+    migrate(conn, MIGRATIONS[:5])  # before cbd_congestion_fee was a column
+    conn.execute(
+        f"INSERT INTO raw.{feed}_trips (month, _run_id, _extra) VALUES "
+        """('2025-03', 'r', '{"cbd_congestion_fee": 0.75, "request_source": "app"}'), """
+        """('2025-03', 'r', '{"cbd_congestion_fee": 1.5}'), """
+        """('2024-03', 'r', NULL)"""
+    )
+
+    migrate(conn)
+
+    rows = conn.execute(
+        f"SELECT cbd_congestion_fee, _extra FROM raw.{feed}_trips ORDER BY month DESC, 1"
+    ).fetchall()
+    assert [(fee, None if extra is None else json.loads(extra)) for fee, extra in rows] == [
+        (0.75, {"request_source": "app"}),
+        (1.5, None),  # nothing else was in _extra
+        (None, None),
+    ]

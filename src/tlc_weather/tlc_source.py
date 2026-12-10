@@ -14,6 +14,8 @@ _NOT_PUBLISHED = frozenset({403, 404})
 # TLC publishes month M about 2 months after it ends. Until M + PUBLISH_WINDOW_MONTHS starts,
 # a 403/404 means "not out yet". After that it means something is wrong: CloudFront also
 # answers 403 when it throttles or blocks a client, which must fail the month, not skip it.
+# A block also differs in body: an HTML error page, where a missing file is S3's XML. So an
+# HTML 403 is a failure even inside the window (the scheduled latest-month run lives there).
 PUBLISH_WINDOW_MONTHS = 4
 
 
@@ -50,7 +52,11 @@ class TlcSource:
         """HEAD the month's file. None if not published yet (403/404 inside the window)."""
         url = self.url(month)
         resp = self._http.head(url)
-        if resp.status_code in _NOT_PUBLISHED and _may_be_unpublished(month, self._today()):
+        if (
+            resp.status_code in _NOT_PUBLISHED
+            and _may_be_unpublished(month, self._today())
+            and not resp.headers.get("Content-Type", "").startswith("text/html")
+        ):
             return None
         resp.raise_for_status()
         length = resp.headers.get("Content-Length")

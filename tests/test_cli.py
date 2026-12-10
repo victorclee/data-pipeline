@@ -224,7 +224,15 @@ def test_backfill_is_resumable(tmp_path: Path, http: respx.MockRouter) -> None:
     """A rerun after a crash or a partial backfill downloads only what is not loaded."""
     routes = {m: _publish_month(http, tmp_path, m) for m in ("2024-01", "2024-02", "2024-03")}
     args = ["--to", "2024-02", "--skip-transform", *_paths(tmp_path)]
-    runner.invoke(app, ["backfill", "--from", "2024-02", *args])
+    first = runner.invoke(app, ["backfill", "--from", "2024-02", *args])
+    assert first.exit_code == 0, first.output
+    assert _q(
+        tmp_path, "SELECT feed, status FROM ops.ledger WHERE month = '2024-02' ORDER BY 1"
+    ) == [
+        ("green", "loaded"),
+        ("weather", "loaded"),
+        ("yellow", "loaded"),
+    ]
 
     result = runner.invoke(app, ["backfill", "--from", "2024-01", *args])
 

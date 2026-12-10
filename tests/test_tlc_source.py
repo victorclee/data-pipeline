@@ -63,6 +63,16 @@ def test_missing_old_month_is_an_error_not_unpublished(
 
 
 @respx.mock
+def test_html_403_is_a_block_even_inside_the_window() -> None:
+    """Unpublished = 403 application/xml (S3); a CloudFront block = 403 text/html."""
+    source = TlcSource("yellow", httpx.Client(), base_url=BASE, today=lambda: date(2024, 2, 15))
+    respx.head(source.url("2024-01")).respond(403, headers={"Content-Type": "text/html"})
+
+    with pytest.raises(httpx.HTTPStatusError):
+        source.remote_meta("2024-01")
+
+
+@respx.mock
 def test_server_error_raises(source: TlcSource) -> None:
     respx.head(source.url("2024-01")).respond(500)
 
